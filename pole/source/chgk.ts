@@ -53,25 +53,8 @@ export function createChgkDebug(): ChgkDebug {
 // ------------------------------------------------------------------ constants
 
 const S = {
-  ICON_PLUS: 4,
-  ICON_5: 5,
-  ICON_10: 6,
-  ICON_15: 7,
-  ICON_20: 8,
-  ICON_DEATH: 9,
-  ICON_X2: 10,
-  ICON_X4: 11,
-  ICON_ZERO: 12,
-  ICON_PRIZE: 13,
-  ICON_25: 14,
-  ICON_50: 15,
-  LETTER_BACK1: 18,
   HAND: 29,
-  MONEY: 30,
   SPEECH_BUBBLE: 35,
-  BOX_CLOSED: 36,
-  BOX_OPENED: 37,
-  BOX_MONEY: 38,
   SPEECH_BUBBLE2: 39,
 } as const;
 
@@ -86,56 +69,14 @@ const CHARACTERS = [
   { id: 56, name: 'БАГИРА' },
 ];
 
-const STAGE_NAMES = ['1/64 ФИНАЛА', '1/32 ФИНАЛА', '1/16 ФИНАЛА', '1/8 ФИНАЛА', '1/4 ФИНАЛА', 'ПОЛУФИНАЛ', 'ФИНАЛ', 'СУПЕРФИНАЛ'];
-
-type SectorKind = 'value' | 'x2' | 'x4' | 'bankrupt' | 'zero' | 'plus' | 'prize';
-interface Sector {
-  kind: SectorKind;
-  value: number;
-  icon: number;
-  label: string;
-}
-
-/** 13 секторов, как на столе ЧГК; по часовой стрелке от верхнего. */
-const SECTORS: readonly Sector[] = [
-  { kind: 'x2', value: 0, icon: S.ICON_X2, label: 'x2' },
-  { kind: 'value', value: 15, icon: S.ICON_15, label: '15' },
-  { kind: 'bankrupt', value: 0, icon: S.ICON_DEATH, label: 'БАНКРОТ' },
-  { kind: 'value', value: 20, icon: S.ICON_20, label: '20' },
-  { kind: 'plus', value: 10, icon: S.ICON_PLUS, label: 'ПЛЮС' },
-  { kind: 'value', value: 5, icon: S.ICON_5, label: '5' },
-  { kind: 'zero', value: 0, icon: S.ICON_ZERO, label: 'НОЛЬ' },
-  { kind: 'value', value: 10, icon: S.ICON_10, label: '10' },
-  { kind: 'value', value: 25, icon: S.ICON_25, label: '25' },
-  { kind: 'prize', value: 30, icon: S.ICON_PRIZE, label: 'ПРИЗ' },
-  { kind: 'value', value: 50, icon: S.ICON_50, label: '50' },
-  { kind: 'x4', value: 0, icon: S.ICON_X4, label: 'x4' },
-  { kind: 'value', value: 10, icon: S.ICON_10, label: '10' },
-];
-const N_SECT = SECTORS.length;
+/** 12 секторов-конвертов, по часовой стрелке от верхнего (сектор 1). */
+const N_SECT = 12;
 const SECT_ANG = (Math.PI * 2) / N_SECT;
 /** Угол (по часовой от «вверх») начала сектора 0. */
 const SECT0 = -SECT_ANG / 2;
-
-const MONEY_LADDER = [
-  { word: 'СТО', pts: 10 },
-  { word: 'ТЫЩУ', pts: 20 },
-  { word: 'СТО ТЫЩ', pts: 50 },
-  { word: 'МИЛЛИОН', pts: 100 },
-];
-
-const PUB_PRIZES = [
-  'КРУЖКУ ПИВА',
-  'СЕТ ГРЕНОК',
-  'ВОБЛУ',
-  'ТАРЕЛКУ РАКОВ',
-  'ПИВНУЮ КЕГУ',
-  'ОТКРЫВАШКУ',
-  'ПОДСТАВКУ',
-  'СУШЕНЫЕ КАЛЬМАРЫ',
-  'ЧИПСЫ',
-  'ФИСТАШКИ',
-];
+/** Игра до 6 очков, максимум 11 вопросов. */
+const WIN_SCORE = 6;
+const MAX_ROUNDS = 11;
 
 // Геометрия стола (экранные координаты).
 const TCX = 240;
@@ -215,13 +156,13 @@ class ChgkGame {
   private teamName = 'ЗНАТОКИ';
   private team = 0;
   private hall = 0;
+  private played: boolean[] = new Array(N_SECT).fill(false);
+  private boardTitle = '';
   private cur = 0;
   private stage = 0;
-  private streak = 0;
   private arrowAngle = 0;
   private answer: Uint8Array = new Uint8Array(0);
   private opened: boolean[] = [];
-  private prizes: string[] = [];
 
   constructor(ctx: ChgkContext) {
     this.ctx = ctx;
@@ -314,7 +255,7 @@ class ChgkGame {
   }
 
   /** Крупный текст: печатает в буфер-черновик и масштабирует. */
-  private printBig(text: string, x: number, y: number, scale: number, color: number, shadow = -1) {
+  private printBig(text: string, x: number, y: number, scale: number, color: number, shadow = -1, base = 0) {
     const b = this.buf;
     const n = len866(text);
     const w = n * 8;
@@ -325,7 +266,7 @@ class ChgkGame {
         for (let c = 0; c < w; c += 1) {
           if (b[SCRATCH + r * SCREEN_W + c] !== 1) continue;
           for (let dy = 0; dy < scale; dy += 1) {
-            const row = (y + oy + r * scale + dy) * SCREEN_W + x + ox + c * scale;
+            const row = base + (y + oy + r * scale + dy) * SCREEN_W + x + ox + c * scale;
             b.fill(col, row, row + scale);
           }
         }
@@ -435,11 +376,38 @@ class ChgkGame {
     if (!this.table) this.buildTable();
     const t = this.table!;
     this.blit(t.pix, t.w, t.h, t.x0, t.y0, base, 255);
-    for (let k = 0; k < N_SECT; k += 1) {
-      const mid = SECT0 + SECT_ANG * (k + 0.5);
-      const ix = Math.round(TCX + Math.sin(mid) * 0.72 * TRX - 10);
-      const iy = Math.round(TCY - Math.cos(mid) * 0.72 * TRY - 8);
-      this.s.drawSprite(SECTORS[k].icon, base + o(ix, iy), 7);
+    for (let k = 0; k < N_SECT; k += 1) this.drawEnvelope(k, base);
+  }
+
+  /** Конверт с номером сектора; сыгранный — перечёркнут красным крестом. */
+  private drawEnvelope(k: number, base: number) {
+    const mid = SECT0 + SECT_ANG * (k + 0.5);
+    const W = 30;
+    const H = 19;
+    const x = Math.round(TCX + Math.sin(mid) * 0.7 * TRX - W / 2);
+    const y = Math.round(TCY - Math.cos(mid) * 0.7 * TRY - H / 2);
+    const b = this.buf;
+    const played = this.played[k];
+    this.box(x + 1, y + 1, W, H, 0, 0, base); // тень
+    this.box(x, y, W, H, played ? 7 : 15, 0, base);
+    // Клапан конверта: «V» от верхних углов к середине.
+    for (let c = 1; c < W - 1; c += 1) {
+      const yy = y + 1 + Math.round((Math.min(c, W - 1 - c) * 6) / (W / 2));
+      b[base + yy * SCREEN_W + x + c] = 8;
+    }
+    const num = String(k + 1);
+    const nx = Math.round(x + W / 2 - num.length * 4);
+    this.s.print(num, base + o(nx, y + 9), played ? 8 : 0, 8, 8);
+    this.s.print(num, base + o(nx + 1, y + 9), played ? 8 : 0, 8, 8);
+    if (played) {
+      for (let t = -3; t <= W + 2; t += 1) {
+        const yy1 = y - 2 + Math.round(((t + 3) * (H + 4)) / (W + 6));
+        const yy2 = y + H + 1 - Math.round(((t + 3) * (H + 4)) / (W + 6));
+        for (let d = 0; d < 2; d += 1) {
+          b[base + yy1 * SCREEN_W + x + t + d] = 12;
+          b[base + yy2 * SCREEN_W + x + t + d] = 12;
+        }
+      }
     }
   }
 
@@ -469,7 +437,7 @@ class ChgkGame {
     return Math.floor(a / SECT_ANG) % N_SECT;
   }
 
-  private async spin(): Promise<Sector> {
+  private async spin(): Promise<number> {
     this.scene('spin');
     const start = this.arrowAngle;
     const target = start + Math.PI * 2 * (2 + this.random(2)) + this.random(N_SECT) * SECT_ANG + (this.random(60) / 100 - 0.3) * SECT_ANG;
@@ -492,10 +460,23 @@ class ChgkGame {
     const ab = new Int16Array(8192);
     for (let n = 1; n <= 30; n += 1) k = this.m.audio.pwm(ab, k, 1000 - n * 30, Math.floor(n / 5) + Math.floor(n / 3));
     await this.m.audio.playWav(ab.subarray(0, k));
-    const sector = SECTORS[this.sectorAt(this.arrowAngle)];
-    this.ctx.state.sector = sector.label;
-    this.log(`spin:${sector.label}`);
-    return sector;
+    const sec = this.sectorAt(this.arrowAngle);
+    this.log(`spin:${sec + 1}`);
+    return sec;
+  }
+
+  /** Плавно доводит волчок до середины сектора k (вперёд по часовой). */
+  private async moveArrowTo(k: number) {
+    const start = this.arrowAngle;
+    let target = SECT0 + SECT_ANG * (k + 0.5);
+    while (target < start - 1e-6) target += Math.PI * 2;
+    const frames = 14;
+    for (let f = 1; f <= frames; f += 1) {
+      this.arrowAngle = start + ((target - start) * f) / frames;
+      this.redrawArrowArea();
+      await this.delay(25);
+    }
+    await this.m.audio.sound(900, 20);
   }
 
   // ---------------------------------------------------------- host / talk
@@ -538,18 +519,6 @@ class ChgkGame {
   }
 
   /** Реплика игрока в пузыре над ним (спрайт 39 оригинала). */
-  private async memberTalk(idx: number, text: string) {
-    text = noYo(text);
-    const seat = SEATS[idx];
-    const x = Math.max(0, Math.min(640 - 84, seat.bx - 42));
-    const y = seat.by - 64 - 40;
-    this.s.drawSprite(S.SPEECH_BUBBLE2, o(x, y), 2);
-    this.s.print(text, o(x + 42 - (len866(text) << 2), y + 8), 0, 14, 8);
-    await this.waitKey(1200);
-    this.restore(x, y, 84, 39);
-    this.redrawArrowArea();
-  }
-
   private help(text: string) {
     this.both((base) => {
       this.s.fillRect(base + o(0, 336), 14, SCREEN_W, 0);
@@ -567,7 +536,7 @@ class ChgkGame {
   private drawBoard(base: number) {
     this.box(BOARD_X, BOARD_Y, BOARD_W, BOARD_H, 7, 0, base);
     this.box(BOARD_X + 2, BOARD_Y + 2, BOARD_W - 4, BOARD_H - 4, 7, 8, base);
-    const name = STAGE_NAMES[this.stage];
+    const name = this.boardTitle;
     this.printC(name, 320, BOARD_Y + 5, 0, 14, base, 16);
     this.drawCells(base);
   }
@@ -591,32 +560,23 @@ class ChgkGame {
   private async updateScore(which: 'team' | 'hall', animate: boolean) {
     const x = which === 'team' ? 4 : 524;
     const value = which === 'team' ? this.team : this.hall;
-    const title = which === 'team' ? this.teamName : 'ЗАЛ';
-    const draw = (base: number) => {
-      this.box(x, 4, 112, 54, 7, 0, base);
-      this.printC(title, x + 56, 6, which === 'team' ? 1 : 4, 14, base);
-    };
-    this.both(draw);
-    const mx = x + 20;
-    const my = 26;
-    if (value === 0) {
-      this.both((base) => this.drawSponsor(x + 14, my + 4, base));
-      return;
-    }
-    if (animate) {
-      const n = Math.min(value, 40);
-      for (let i = 1; i <= n; i += 1) {
-        this.s.drawSprite(S.MONEY, o(mx + this.random(9) - 4, my + this.random(5) - 2), 1);
-        await this.m.audio.sound(this.random(10) + 50, 2);
-      }
-      this.restore(x, 4, 112, 54);
-    }
-    this.both((base) => {
-      this.s.drawSprite(S.MONEY, base + o(mx, my), 1);
+    const title = which === 'team' ? this.teamName : 'ВЕДУЩИЙ';
+    const fill = which === 'team' ? 2 : 1;
+    const draw = (base: number, flash: boolean) => {
+      this.box(x, 4, 112, 54, 0, 0, base);
+      this.box(x + 1, 5, 110, 52, flash ? 15 : fill, 7, base);
+      this.printC(title.slice(0, 13), x + 56, 7, flash ? 0 : 15, 14, base);
       const text = String(value);
-      this.printOutlined(text, mx + 36 - (text.length << 2), my + 5, 15, 14, base);
-    });
-    this.scene(this.ctx.state.scene);
+      this.printBig(text, Math.round(x + 56 - text.length * 8), 24, 2, flash ? 0 : 14, flash ? -1 : 0, base);
+    };
+    if (animate) {
+      for (let i = 0; i < 4; i += 1) {
+        draw(0, i % 2 === 0);
+        await this.m.audio.sound(i % 2 ? 700 : 900, 40);
+        await this.delay(80);
+      }
+    }
+    this.both((base) => draw(base, false));
   }
 
   /** Логотип BODY IMPULSE вместо «Сникерса» оригинала. */
@@ -663,6 +623,8 @@ class ChgkGame {
     this.both((base) => {
       this.drawBackground(base, this.img.pub1);
       this.drawBoard(base);
+      this.drawSponsor(17, 64, base);
+      this.drawSponsor(537, 64, base);
     });
     for (let i = 0; i < this.members.length; i += 1) {
       this.both((base) => this.drawMember(i, base, false));
@@ -821,76 +783,6 @@ class ChgkGame {
   }
 
   /** Выбор одного из двух вариантов рукой (◀ ▶ + ПРОБЕЛ). */
-  private async choose(title: string, left: string, right: string): Promise<number> {
-    this.scene('choose');
-    const x = 128;
-    const y = 238;
-    const w = 224;
-    const h = 64;
-    this.box(x, y, w, h, 1, 15);
-    this.box(x + 2, y + 2, w - 4, h - 4, 1, 15);
-    this.printC(title, x + w / 2, y + 6, 14, 14);
-    const lx = x + w / 4;
-    const rx = x + (3 * w) / 4;
-    this.box(lx - 48, y + 24, 96, 16, 7, 0);
-    this.box(rx - 48, y + 24, 96, 16, 7, 0);
-    this.printC(left, lx, y + 25, 0, 14);
-    this.printC(right, rx, y + 25, 0, 14);
-    const handY = y + 40;
-    this.s.screenCopy(SCREEN_W, 26, SCRATCH, o(0, handY));
-    this.help('СТРЕЛКИ ВЛЕВО/ВПРАВО — выбор, ПРОБЕЛ — подтвердить');
-    const hand = this.m.input.hand;
-    hand.min = 0;
-    hand.max = 1;
-    hand.step = 1;
-    hand.ofs = 0;
-    hand.prev = 0;
-    this.drain();
-    let last = -1;
-    for (;;) {
-      if (hand.ofs !== last) {
-        last = hand.ofs;
-        this.s.screenCopy(SCREEN_W, 26, o(0, handY), SCRATCH);
-        this.s.drawSprite(S.HAND, o((last === 0 ? lx : rx) - 7, handY), 2);
-        await this.m.audio.sound(900, 3);
-      }
-      if (await this.waitKey(30)) break;
-    }
-    const result = hand.ofs;
-    this.restore(x, y, w, h + 26);
-    this.redrawArrowArea();
-    for (let i = 0; i < this.members.length; i += 1) this.drawCaption(i, 0, i === this.cur);
-    this.log(`choose:${title}=${result === 0 ? left : right}`);
-    return result;
-  }
-
-  private async pickCell(): Promise<number> {
-    this.scene('pick-cell');
-    const handY = CELL_Y + 20;
-    this.s.screenCopy(SCREEN_W, 26, SCRATCH, o(0, handY));
-    const hand = this.m.input.hand;
-    hand.min = 0;
-    hand.max = this.answer.length - 1;
-    hand.step = 1;
-    hand.ofs = 0;
-    this.help('СТРЕЛКИ — выбрать клетку, ПРОБЕЛ — открыть букву');
-    this.drain();
-    let last = -1;
-    for (;;) {
-      if (hand.ofs !== last) {
-        last = hand.ofs;
-        this.s.screenCopy(SCREEN_W, 26, o(0, handY), SCRATCH);
-        this.s.drawSprite(S.HAND, o(this.cellX(last), handY), 2);
-      }
-      if (await this.waitKey(30)) {
-        if (this.opened[hand.ofs]) await this.m.audio.sound(1000, 32);
-        else break;
-      }
-    }
-    this.s.screenCopy(SCREEN_W, 26, o(0, handY), SCRATCH);
-    return hand.ofs;
-  }
-
   // ------------------------------------------------------ question panel
 
   private drawQuestionPanel(q: ChgkQuestion, num: number, stake: string) {
@@ -898,7 +790,7 @@ class ChgkGame {
     s.fillRect(o(QX, QY), QH, QW, 0);
     this.box(QX + 1, QY + 1, QW - 2, QH - 2, 1, 15);
     this.box(QX + 4, QY + 4, QW - 8, QH - 8, 1, 15);
-    const head = ` ВОПРОС ${num} ИЗ 8 · НА КОНУ: ${stake} `;
+    const head = ` ВОПРОС ${num} · ${stake} · СЧЁТ ${this.team}:${this.hall} `;
     const hw = len866(head) * 8;
     s.fillRect(o(QX + QW / 2 - hw / 2, QY + 1), 10, hw, 1);
     this.printC(head, QX + QW / 2, QY + 2, 14, 8);
@@ -950,7 +842,7 @@ class ChgkGame {
     this.scene('question');
     await this.hostTalk('Внимание,', 'вопрос!');
     this.drawQuestionPanel(q, this.stage + 1, stake);
-    this.ctx.state.question = `Вопрос ${this.stage + 1} из 8 · на кону: ${stake}\n${q.question}`;
+    this.ctx.state.question = `Вопрос ${this.stage + 1} · ${stake.toLowerCase()} · счёт ${this.team}:${this.hall}\n${q.question}`;
     await this.m.audio.sound(440, 120);
     await this.hostSilent();
     await this.hostTalk('Время пошло!', 'У вас минута.');
@@ -1012,218 +904,83 @@ class ChgkGame {
     return ok;
   }
 
-  // ---------------------------------------------------------------- prize
-
-  private async prizeSector(): Promise<'play' | 'done'> {
-    await this.hostTalk('Сектор ПРИЗ', 'на столе!');
-    await this.waitKey(2000);
-    await this.hostSilent();
-    await this.hostTalk('Приз берёте', 'или играете?');
-    const c = await this.choose('ПРИЗ ИЛИ ИГРА?', 'ПРИЗ', 'ИГРАЕМ');
-    await this.hostSilent();
-    if (c === 1) {
-      await this.memberTalk(this.cur, 'Играем!');
-      await this.say('Играем за', '30 очков!', 2500);
-      return 'play';
-    }
-    await this.memberTalk(this.cur, 'Приз!');
-    for (const step of MONEY_LADDER) {
-      await this.hostTalk(`Даю ${step.word}`, 'за чёрный ящик!');
-      const d = await this.choose(`${step.word} (+${step.pts})`, 'ДЕНЬГИ', 'ПРИЗ');
-      await this.hostSilent();
-      if (d === 0) {
-        await this.memberTalk(this.cur, 'Деньги!');
-        this.team += step.pts;
-        await this.updateScore('team', true);
-        await this.say('Деньги ваши!', `+${step.pts} очков`);
-        return 'done';
-      }
-      await this.memberTalk(this.cur, 'Приз!');
-    }
-    const prize = PUB_PRIZES[this.random(PUB_PRIZES.length)];
-    this.prizes.push(prize);
-    await this.hostTalk('Внесите приз!', 'Вы выиграли');
-    await this.waitKey(1500);
-    await this.hostSilent();
-    for (let i = 0; i < 6; i += 1) await this.m.audio.sound(400 + i * 120, 40);
-    await this.say(prize.slice(0, 19), 'Поздравляю!');
-    return 'done';
-  }
-
-  // ------------------------------------------------------------- box game
-
-  private async boxGame() {
-    this.scene('box-game');
-    await this.hostTalk('3 ответа подряд!', 'Внесите шкатулки!');
-    const y = 192;
-    const lx = 186;
-    const rx = 248;
-    const area = () => this.restore(150, 130, 180, 110);
-    for (let i = 20; i >= 0; i -= 1) {
-      await this.m.audio.sound(1000 - i * 30, 10);
-      area();
-      this.drawArrow(this.arrowAngle);
-      this.s.drawSprite(S.BOX_OPENED, o(lx, y - 5 - i * 2), 7);
-      this.s.drawSprite(S.BOX_OPENED, o(rx, y - 5 - i * 2), 7);
-      this.s.drawSprite(S.BOX_MONEY, o(rx + 3, y - 18 - i * 2), 7);
-      await this.delay(25);
-    }
-    await this.waitKey(2500);
-    area();
-    this.drawArrow(this.arrowAngle);
-    this.s.drawSprite(S.BOX_CLOSED, o(lx, y), 7);
-    await this.m.audio.sound(1000, 10);
-    this.s.drawSprite(S.BOX_CLOSED, o(rx, y), 7);
-    await this.m.audio.sound(500, 10);
-    await this.waitKey(1200);
-    const k = this.random(20) + 10;
-    for (let i = k; i >= 0; i -= 1) {
-      await this.m.audio.sound(this.random(100) + 50, 10);
-      await this.delay(50);
-      area();
-      this.drawArrow(this.arrowAngle);
-      if ((i & 1) === 0) {
-        this.s.drawSprite(S.BOX_CLOSED, o(lx, y), 7);
-        this.s.drawSprite(S.BOX_CLOSED, o(rx, y), 7);
-      } else {
-        this.s.drawSprite(S.BOX_CLOSED, o(lx + 26, y + 5), 7);
-        this.s.drawSprite(S.BOX_CLOSED, o(rx - 26, y - 5), 7);
-      }
-    }
-    await this.hostSilent();
-    await this.hostTalk('Где деньги?', 'Выбирайте!');
-    const choice = await this.choose('ГДЕ ДЕНЬГИ?', 'ЛЕВАЯ', 'ПРАВАЯ');
-    await this.hostSilent();
-    const money = k & 1;
-    area();
-    this.drawArrow(this.arrowAngle);
-    this.s.drawSprite(S.BOX_CLOSED, o(lx, y), 7);
-    this.s.drawSprite(S.BOX_CLOSED, o(rx, y), 7);
-    this.s.drawSprite(S.BOX_OPENED, o(lx, y - 5), 7);
-    this.s.drawSprite(S.BOX_OPENED, o(rx, y - 5), 7);
-    this.s.drawSprite(S.BOX_MONEY, o((money === 0 ? lx : rx) + 3, y - 18), 7);
-    if (choice === money) {
-      await this.hostTalk('Браво!!!', 'Вы угадали! +100');
-      this.team += 100;
-    } else {
-      await this.hostTalk('Увы! Эта', 'шкатулка пуста!');
-    }
-    await this.waitKey(INFINITE);
-    await this.hostSilent();
-    area();
-    this.drawArrow(this.arrowAngle);
-    await this.updateScore('team', true);
-    this.streak = 0;
-  }
-
-  // --------------------------------------------------------------- stage
+  // --------------------------------------------------------------- round
 
   private nextMember() {
     this.setActive((this.cur + 1) % this.members.length);
   }
 
-  private async playStage(q: ChgkQuestion) {
+  private async playRound(qs: readonly ChgkQuestion[]) {
     this.scene('stage');
-    await this.chooseQuestion(q);
+    this.boardTitle = `ВОПРОС ${this.stage + 1}`;
+    this.answer = new Uint8Array(0);
+    this.opened = [];
+    this.both((base) => this.drawBoard(base));
     this.redrawArrowArea();
-    await this.hostTalk('Начинаем', `${STAGE_NAMES[this.stage]}!`);
+    await this.hostTalk(`Вопрос ${this.stage + 1}.`, `Счёт ${this.team}:${this.hall}`);
     await this.m.audio.sound(220, 80);
     await this.waitKey(1800);
     await this.hostSilent();
+
+    const mem = this.members[this.cur];
+    this.help('ПРОБЕЛ / тап — крутить волчок');
+    this.scene('await-spin');
+    await this.hostTalk(`${mem.name},`, 'крутите волчок!');
+    this.drain();
+    await this.waitKey(INFINITE);
+    await this.hostSilent();
+    this.help('Волчок крутится...');
+    let k = await this.spin();
+    if (this.played[k]) {
+      this.scene('played');
+      await this.hostTalk(`Сектор ${k + 1} сыгран.`, 'Берём следующий!');
+      await this.m.audio.sound(150, 200);
+      while (this.played[k]) {
+        k = (k + 1) % N_SECT;
+        await this.moveArrowTo(k);
+        await this.delay(250);
+      }
+      await this.waitKey(1200);
+      await this.hostSilent();
+    }
+    this.ctx.state.sector = String(k + 1);
+    const q = qs[k];
+    this.boardTitle = `ВОПРОС ${this.stage + 1} · СЕКТОР ${k + 1}`;
+    await this.chooseQuestion(q);
+    this.redrawArrowArea();
     {
       const words = this.ctx.state.answer.split(/[ -]/).length;
       const letters = [...this.answer].filter((b) => b !== 0x20 && b !== 0x2d).length;
-      if (words > 1) await this.hostTalk(`Ответ из ${words} слов,`, `всего ${letters} ${plural(letters, 'буква', 'буквы', 'букв')}`);
-      else await this.hostTalk('Загадано слово', `из ${letters} ${plural(letters, 'буквы', 'букв', 'букв')}`);
+      if (words > 1) await this.hostTalk(`Сектор ${k + 1}! Ответ`, `${words} слова, ${letters} ${plural(letters, 'буква', 'буквы', 'букв')}`);
+      else await this.hostTalk(`Сектор ${k + 1}! Слово`, `из ${letters} ${plural(letters, 'буквы', 'букв', 'букв')}`);
     }
     await this.waitKey(2000);
     await this.hostSilent();
 
-    for (;;) {
-      const mem = this.members[this.cur];
-      this.help('ПРОБЕЛ / тап — крутить волчок');
-      this.scene('await-spin');
-      await this.hostTalk(`${mem.name},`, 'крутите волчок!');
-      this.drain();
+    const ok = await this.askQuestion(q, `СЕКТОР ${k + 1}`);
+    if (ok) {
+      this.scene('correct');
+      await this.hostTalk('Вы совершенно', 'правы! +1 знатокам');
+      for (let i = 0; i < 4; i += 1) await this.m.audio.sound(600 + i * 200, 40);
+      this.team += 1;
+      await this.updateScore('team', true);
+      await this.waitKey(3000);
+    } else {
+      this.scene('wrong');
+      await this.hostTalk('Неправильно!', 'Очко ведущему');
+      await this.m.audio.sound(120, 300);
+      this.hall += 1;
+      await this.updateScore('hall', true);
       await this.waitKey(INFINITE);
-      await this.hostSilent();
-      this.help('Волчок крутится...');
-      const sector = await this.spin();
-      let stake = 0;
-      let mult = 1;
-
-      if (sector.kind === 'bankrupt') {
-        this.scene('bankrupt');
-        await this.hostTalk('БАНКРОТ!', 'Счёт сгорает!');
-        await this.m.audio.sound(80, 400);
-        this.team = 0;
-        await this.updateScore('team', false);
-        await this.waitKey(2500);
-        await this.hostSilent();
-        await this.say('Переход хода!', '');
-        this.nextMember();
-        continue;
-      }
-      if (sector.kind === 'zero') {
-        this.scene('zero');
-        await this.say('Сектор НОЛЬ!', 'Переход хода!', 3000);
-        this.nextMember();
-        continue;
-      }
-      let stakeText = '';
-      if (sector.kind === 'prize') {
-        const r = await this.prizeSector();
-        if (r === 'done') {
-          this.streak = 0;
-          this.nextMember();
-          return;
-        }
-        stake = 30;
-        stakeText = '30 ОЧКОВ';
-      } else if (sector.kind === 'plus') {
-        this.scene('plus');
-        await this.hostTalk('Сектор ПЛЮС!', 'Откройте букву!');
-        const cell = await this.pickCell();
-        await this.hostSilent();
-        await this.openCell(cell);
-        stake = 10;
-        stakeText = '10 ОЧКОВ';
-      } else if (sector.kind === 'x2' || sector.kind === 'x4') {
-        mult = sector.kind === 'x2' ? 2 : 4;
-        await this.say(`Сектор x${mult}!`, 'Удвоим счёт?'.replace('Удвоим', mult === 2 ? 'Удвоим' : 'Учетверим'), 2500);
-        stake = 10;
-        stakeText = `СЧЁТ x${mult}`;
-      } else {
-        stake = sector.value;
-        await this.say(`${stake} очков`, 'на кону!', 2000);
-        stakeText = `${stake} ОЧКОВ`;
-      }
-
-      const ok = await this.askQuestion(q, stakeText);
-      if (ok) {
-        this.scene('correct');
-        await this.hostTalk('Вы совершенно', 'правы!!');
-        for (let i = 0; i < 4; i += 1) await this.m.audio.sound(600 + i * 200, 40);
-        if (mult > 1) this.team = Math.max(this.team * mult, stake * mult);
-        else this.team += stake;
-        await this.updateScore('team', true);
-        this.streak += 1;
-        await this.waitKey(3000);
-        await this.hostSilent();
-        if (this.streak >= 3) await this.boxGame();
-      } else {
-        this.scene('wrong');
-        await this.hostTalk('Неправильно!', 'Очки уходят залу');
-        await this.m.audio.sound(120, 300);
-        this.hall += mult > 1 ? stake * mult : stake;
-        await this.updateScore('hall', true);
-        this.streak = 0;
-        await this.waitKey(INFINITE);
-        await this.hostSilent();
-      }
-      this.nextMember();
-      return;
     }
+    await this.hostSilent();
+    // Сектор сыгран — конверт перечёркивается.
+    this.played[k] = true;
+    this.both((base) => this.drawTable(base));
+    this.drawArrow(this.arrowAngle);
+    for (let i = 0; i < this.members.length; i += 1) this.drawCaption(i, 0, i === this.cur);
+    await this.m.audio.sound(300, 60);
+    this.nextMember();
   }
 
   private async finale() {
@@ -1239,18 +996,15 @@ class ChgkGame {
     this.box(64, 44, 512, 242, 1, 15);
     this.printC('ИТОГИ ИГРЫ', 320, 54, 14, 14, 0, 16);
     this.printC(this.teamName, 190, 90, 11, 14);
-    this.printC('ЗАЛ', 450, 90, 12, 14);
+    this.printC('ВЕДУЩИЙ', 450, 90, 11, 14);
     const a = String(this.team);
     const b = String(this.hall);
     this.printBig(a, Math.round(190 - a.length * 16), 112, 4, 15, 0);
     this.printBig(':', 312, 112, 4, 15, 0);
     this.printBig(b, Math.round(450 - b.length * 16), 112, 4, 15, 0);
-    const verdict = draw ? 'НИЧЬЯ!' : win ? 'ПОБЕДИЛИ ЗНАТОКИ!' : 'ПОБЕДИЛ ЗАЛ!';
+    const verdict = draw ? 'НИЧЬЯ!' : win ? 'ПОБЕДИЛИ ЗНАТОКИ!' : 'ПОБЕДИЛ ВЕДУЩИЙ!';
     this.printC(verdict, 320, 190, win ? 10 : 12, 14, 0, 16);
-    if (this.prizes.length > 0) {
-      this.printC('ПРИЗЫ:', 320, 220, 14, 8);
-      this.printC(this.prizes.join(', ').slice(0, 60), 320, 232, 15, 8);
-    }
+    this.printC(`Сыграно вопросов: ${this.stage}`, 320, 224, 7, 8);
     this.printC('ПРОБЕЛ — новая игра', 320, 266, 7, 8);
     this.s.fillRect(o(0, 336), 14, SCREEN_W, 0);
     for (let i = 0; i < 8; i += 1) await this.m.audio.sound(win ? 500 + i * 100 : 600 - i * 60, 60);
@@ -1262,10 +1016,15 @@ class ChgkGame {
   async run() {
     await this.splash();
     await this.intro();
-    const qs = pickQuestions(this.ctx.questions, 8, (n) => this.random(n));
+    // Каждому из 12 секторов — свой вопрос.
+    const qs = pickQuestions(this.ctx.questions, N_SECT, (n) => this.random(n));
+    this.played = new Array(N_SECT).fill(false);
+    this.both((base) => this.drawTable(base));
+    this.drawArrow(this.arrowAngle);
     this.setActive(0);
-    for (this.stage = 0; this.stage < qs.length; this.stage += 1) {
-      await this.playStage(qs[this.stage]);
+    for (this.stage = 0; this.stage < MAX_ROUNDS; this.stage += 1) {
+      if (this.team >= WIN_SCORE || this.hall >= WIN_SCORE) break;
+      await this.playRound(qs);
     }
     await this.finale();
   }
@@ -1378,7 +1137,7 @@ function pickQuestions(all: readonly ChgkQuestion[], n: number, random: (n: numb
     chosen.push(pool[i]);
     pool.splice(i, 1);
   }
-  return chosen.sort((a, b) => b.taken - a.taken);
+  return chosen;
 }
 
 // ------------------------------------------------------------------ CSV
