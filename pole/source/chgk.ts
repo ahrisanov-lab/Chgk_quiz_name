@@ -3,7 +3,7 @@ import type { GlyphHeight, Machine } from '../engine/types';
 import { BACKBUF, INFINITE, SCREEN_W } from '../engine/types';
 
 /**
- * «Поле Чудес: ЧГК» — сценарий на движке pole-chudes-2 (DOS 640x350, EGA).
+ * «Что? Где? Когда?» (клон «Поля Чудес») — сценарий на движке pole-chudes-2 (DOS 640x350, EGA).
  * Вместо барабана — зеркальный стол ЧГК с волчком, вместо буквы — слово
  * за минуту, вместо Якубовича — свой ведущий, вместо студии — пивняк.
  */
@@ -23,6 +23,7 @@ export interface ChgkImages {
   pub1: Uint8Array; // 640x336
   pub2: Uint8Array; // 640x336
   host: Uint8Array; // 152x153
+  hostFull: Uint8Array; // 300x350
   vobla: Uint8Array; // 640x350
 }
 
@@ -158,11 +159,13 @@ class ChgkGame {
   private hall = 0;
   private played: boolean[] = new Array(N_SECT).fill(false);
   private boardTitle = '';
+  /** Текст в строке табло (правильный ответ после ответа команды). */
+  private boardText = '';
+  private boardTextColor = 0;
   private cur = 0;
   private stage = 0;
   private arrowAngle = 0;
   private answer: Uint8Array = new Uint8Array(0);
-  private opened: boolean[] = [];
 
   constructor(ctx: ChgkContext) {
     this.ctx = ctx;
@@ -538,22 +541,9 @@ class ChgkGame {
     this.box(BOARD_X + 2, BOARD_Y + 2, BOARD_W - 4, BOARD_H - 4, 7, 8, base);
     const name = this.boardTitle;
     this.printC(name, 320, BOARD_Y + 5, 0, 14, base, 16);
-    this.drawCells(base);
-  }
-
-  private cellX(i: number): number {
-    return 320 - this.answer.length * 8 + i * 16 + 1;
-  }
-
-  private drawCells(base: number) {
-    const n = this.answer.length;
-    if (n === 0) return;
-    this.s.fillRect(base + o(this.cellX(0) - 2, CELL_Y - 2), 23, n * 16 + 2, 0);
-    for (let i = 0; i < n; i += 1) {
-      const x = this.cellX(i);
-      if (this.answer[i] === 0x20) continue; // пробел между словами — пустой промежуток
-      this.s.fillRect(base + o(x, CELL_Y), 19, 14, this.opened[i] ? 7 : 8);
-      if (this.opened[i]) this.s.print(this.answer.subarray(i, i + 1), base + o(x + 3, CELL_Y + 2), 0, 14, 8);
+    if (this.boardText) {
+      this.s.fillRect(base + o(BOARD_X + 3, CELL_Y - 4), 25, BOARD_W - 6, 7);
+      this.printC(this.boardText.slice(0, 48), 320, CELL_Y + 1, this.boardTextColor, 14, base);
     }
   }
 
@@ -676,8 +666,8 @@ class ChgkGame {
 
     s.fillRect(o(0, 298), 52, SCREEN_W, 0);
     this.printC('ПРОБЕЛ, клик или тап по экрану - крутить волчок и дальше.', 320, 301, 7, 8);
-    this.printC('Стрелки влево/вправо - рука. На вопрос - минута, ПРОБЕЛ - досрочно.', 320, 311, 7, 8);
-    this.printC('Ответ набирается на клавиатуре (пробелы ставятся сами), ВВОД - готово.', 320, 321, 7, 8);
+    this.printC('На вопрос - минута на размышление, ПРОБЕЛ - ответить досрочно.', 320, 311, 7, 8);
+    this.printC('Ответ набирается на клавиатуре, ВВОД - готово.', 320, 321, 7, 8);
     for (;;) {
       this.printC('НАЖМИТЕ ПРОБЕЛ ИЛИ ТАПНИТЕ ПО ЭКРАНУ, ЧТОБЫ НАЧАТЬ', 320, 337, 14, 8);
       if (await this.waitKey(600)) break;
@@ -698,7 +688,7 @@ class ChgkGame {
     }
     this.members = pool.slice(0, 6).map((c) => ({ sprite: c.id, name: c.name }));
     this.answer = new Uint8Array(0);
-    this.opened = [];
+    this.boardText = '';
 
     // Сцена без игроков, затем они выходят по одному.
     const saved = this.members;
@@ -708,11 +698,17 @@ class ChgkGame {
     this.help('ПРОБЕЛ — дальше');
     await this.updateScore('team', false);
     await this.updateScore('hall', false);
-    await this.hostTalk('Добрый вечер!', 'Москва, 20:00.');
+    await this.hostTalk('Приветствуем вас', 'на игре!');
     await this.waitKey(2500);
     await this.hostSilent();
-    await this.hostTalk('В эфире игра', '"ОТ ЧГК"!');
+    await this.hostTalk('Вы все равно', 'проиграете.');
     await this.waitKey(2500);
+    await this.hostSilent();
+    await this.hostTalk('Время 20:01.', 'Минута!');
+    await this.waitKey(2000);
+    await this.hostSilent();
+    await this.hostTalk('Начинаем игру за', 'пиццу с одним сыром');
+    await this.waitKey(3000);
     await this.hostSilent();
     await this.hostTalk('Представляю', 'команду знатоков!');
 
@@ -764,25 +760,11 @@ class ChgkGame {
 
   private async chooseQuestion(q: ChgkQuestion) {
     this.answer = encodeCp866(normalizeAnswer(q.answer));
-    this.opened = [...this.answer].map((b) => b === 0x20 || b === 0x2d);
     this.ctx.state.answer = q.answer;
+    this.boardText = '';
     this.both((base) => this.drawBoard(base));
   }
 
-  private async openCell(i: number, color = 0) {
-    const x = this.cellX(i);
-    for (let st = 0; st < 3; st += 1) {
-      this.s.fillRect(o(x, CELL_Y), 19, 14, [15, 7, 15][st]);
-      await this.m.audio.sound(300 + st * 150, 25);
-    }
-    this.opened[i] = true;
-    this.both((base) => {
-      this.s.fillRect(base + o(x, CELL_Y), 19, 14, 7);
-      this.s.print(this.answer.subarray(i, i + 1), base + o(x + 3, CELL_Y + 2), color, 14, 8);
-    });
-  }
-
-  /** Выбор одного из двух вариантов рукой (◀ ▶ + ПРОБЕЛ). */
   // ------------------------------------------------------ question panel
 
   private drawQuestionPanel(q: ChgkQuestion, num: number, stake: string) {
@@ -871,35 +853,35 @@ class ChgkGame {
     this.scene('answer');
     await this.hostSilent();
     await this.hostTalk(early ? 'Досрочный ответ!' : 'Время!', 'Ваш ответ?');
-    this.help('Наберите ответ в клетках табло и нажмите ВВОД');
+    this.help('Наберите ответ на клавиатуре и нажмите ВВОД');
 
-    // Ввод ответа прямо в клетки табло (как «Назовите слово целиком»).
+    // Ввод ответа в строку табло — сколько букв, не видно.
     const input = this.m.input;
-    for (let i = 0; i < this.answer.length; i += 1) {
-      if (!this.opened[i]) this.s.fillRect(o(this.cellX(i), CELL_Y), 19, 14, 7);
-      else if (this.answer[i] === 0x2d) this.s.fillRect(o(this.cellX(i), CELL_Y), 19, 14, 7);
-    }
+    const maxLen = 30;
+    const ex = 320 - maxLen * 4;
+    this.s.fillRect(o(BOARD_X + 3, CELL_Y - 4), 25, BOARD_W - 6, 7);
+    this.s.fillRect(o(ex - 4, CELL_Y - 1), 18, maxLen * 8 + 8, 15);
     this.drain();
     while (await input.waitEnter(0)) {
       // сброс
     }
-    const seps = new Map<number, number>();
-    this.answer.forEach((b, i) => {
-      if (b === 0x20 || b === 0x2d) seps.set(i, b);
-    });
-    const entry = input.beginTextEntry(this.answer.length, o(this.cellX(0) + 3, CELL_Y + 2), 16, seps.size ? seps : undefined);
+    const entry = input.beginTextEntry(maxLen, o(ex, CELL_Y + 1), 8, undefined, true);
     await input.waitEnter(INFINITE);
     input.endTextEntry();
-    const typed = normBytes(new Uint8Array(entry.bytes));
-    const want = normBytes(this.answer);
+    const squash = (b: Uint8Array) => normBytes(b).filter((c) => c !== 0x20 && c !== 0x2d);
+    const typed = squash(new Uint8Array(entry.bytes));
+    const want = squash(this.answer);
     const ok = typed.length === want.length && typed.every((b, i) => b === want[i]);
     this.log(`answer:${decode866(new Uint8Array(entry.bytes))}=${ok}`);
     await this.hostSilent();
     // Показ правильного ответа.
-    this.both((base) => this.drawCells(base));
-    for (let i = 0; i < this.answer.length; i += 1) {
-      if (!this.opened[i]) await this.openCell(i, ok ? 0 : 4);
-    }
+    this.boardText = `ОТВЕТ: ${this.ctx.state.answer}`;
+    this.boardTextColor = ok ? 2 : 4;
+    this.both((base) => this.drawBoard(base));
+    for (let i = 0; i < 3; i += 1) await this.m.audio.sound(ok ? 700 + i * 150 : 300 - i * 60, 70);
+    this.ctx.state.question = `${this.ctx.state.question ?? ''}\n\nПравильный ответ: ${this.ctx.state.answer}`;
+    this.scene(ok ? 'reveal-ok' : 'reveal-wrong');
+    await this.waitKey(3500);
     this.closePanel();
     return ok;
   }
@@ -914,7 +896,6 @@ class ChgkGame {
     this.scene('stage');
     this.boardTitle = `ВОПРОС ${this.stage + 1}`;
     this.answer = new Uint8Array(0);
-    this.opened = [];
     this.both((base) => this.drawBoard(base));
     this.redrawArrowArea();
     await this.hostTalk(`Вопрос ${this.stage + 1}.`, `Счёт ${this.team}:${this.hall}`);
@@ -948,31 +929,27 @@ class ChgkGame {
     this.boardTitle = `ВОПРОС ${this.stage + 1} · СЕКТОР ${k + 1}`;
     await this.chooseQuestion(q);
     this.redrawArrowArea();
-    {
-      const words = this.ctx.state.answer.split(/[ -]/).length;
-      const letters = [...this.answer].filter((b) => b !== 0x20 && b !== 0x2d).length;
-      if (words > 1) await this.hostTalk(`Сектор ${k + 1}! Ответ`, `${words} слова, ${letters} ${plural(letters, 'буква', 'буквы', 'букв')}`);
-      else await this.hostTalk(`Сектор ${k + 1}! Слово`, `из ${letters} ${plural(letters, 'буквы', 'букв', 'букв')}`);
-    }
+    await this.hostTalk(`Сектор ${k + 1}!`, 'Вскрываем конверт');
     await this.waitKey(2000);
     await this.hostSilent();
 
     const ok = await this.askQuestion(q, `СЕКТОР ${k + 1}`);
+    await this.hostSilent();
     if (ok) {
       this.scene('correct');
-      await this.hostTalk('Вы совершенно', 'правы! +1 знатокам');
-      for (let i = 0; i < 4; i += 1) await this.m.audio.sound(600 + i * 200, 40);
+      await this.hostFullScreen('cry', ['Как жаль...', 'Я написал', 'плохой вопрос.']);
       this.team += 1;
       await this.updateScore('team', true);
-      await this.waitKey(3000);
     } else {
       this.scene('wrong');
-      await this.hostTalk('Неправильно!', 'Очко ведущему');
-      await this.m.audio.sound(120, 300);
+      await this.hostFullScreen('laugh', ['Ха-ха. Неправильно.', 'Вы лохи.', 'Крутите дальше,', 'но вам это', 'не поможет.']);
       this.hall += 1;
       await this.updateScore('hall', true);
-      await this.waitKey(INFINITE);
     }
+    this.boardText = '';
+    this.boardTitle = `СЧЁТ ${this.team}:${this.hall}`;
+    this.both((base) => this.drawBoard(base));
+    await this.waitKey(1200);
     await this.hostSilent();
     // Сектор сыгран — конверт перечёркивается.
     this.played[k] = true;
@@ -983,32 +960,165 @@ class ChgkGame {
     this.nextMember();
   }
 
+  // ------------------------------------------------- full-screen host
+
+  private drawHostFull(dx: number, dy: number) {
+    this.blit(this.img.hostFull, 300, 350, 10 + dx, dy);
+  }
+
+  /** Ведущий на весь экран: хохочет или рыдает. */
+  private async hostFullScreen(mode: 'laugh' | 'cry', lines: string[], big?: string) {
+    const s = this.s;
+    s.fillRect(0, 350, SCREEN_W, 0);
+    // Тёмный фон с полосками, как в DOS-заставках.
+    for (let y = 0; y < 350; y += 4) s.fillRect(o(0, y), 1, SCREEN_W, mode === 'laugh' ? 4 : 1);
+    s.fillRect(o(6, 0), 350, 308, 0);
+    this.drawHostFull(0, 0);
+    // Реплика справа.
+    const bx = 330;
+    const by = big ? 150 : 60;
+    const bh = lines.length * 18 + 16;
+    this.box(bx, by, 300, bh, 15, 0);
+    this.box(bx + 2, by + 2, 296, bh - 4, 15, 0);
+    lines.forEach((ln, i) => this.printC(ln, bx + 150, by + 9 + i * 18, 0, 14));
+    // Хвостик пузыря к ведущему.
+    for (let i = 0; i < 12; i += 1) s.fillRect(o(bx - 12 + i, by + 20 + i), 1, 12 - i, 15);
+    const shout = big ?? (mode === 'laugh' ? 'ХА-ХА!' : 'У-У-У...');
+    const shoutY = big ? 40 : by + bh + 30;
+    const sc = len866(shout) > 10 ? 2 : 3;
+    const shoutX = Math.round(480 - len866(shout) * 4 * sc);
+    this.log(`hostfull:${mode}:${lines.join(' ')}`);
+
+    // Анимация: смех — тряска и открытый рот, плач — слёзы.
+    const mouthX = 10 + 178;
+    const mouthY = 216;
+    const tears = [
+      { x: 10 + 136, y: 158 },
+      { x: 10 + 203, y: 158 },
+    ];
+    const frames = 26;
+    for (let f = 0; f < frames; f += 1) {
+      if (mode === 'laugh') {
+        const dx = f % 2 === 0 ? -3 : 3;
+        const dy = f % 4 < 2 ? 0 : 3;
+        s.fillRect(o(6, 0), 350, 308, 0);
+        this.drawHostFull(dx, dy);
+        const open = 4 + ((f * 5) % 9);
+        this.mouth(mouthX + dx, mouthY + dy, 22, open);
+        s.fillRect(o(330, shoutY - 4), 50, 300, 0);
+        if (f % 2 === 0) this.printBig(shout, shoutX, shoutY, sc, f % 4 === 0 ? 14 : 12, 4);
+        await this.m.audio.sound(520 - (f % 6) * 40, 60);
+        await this.delay(70);
+      } else {
+        for (const t of tears) {
+          const len = Math.min(110, f * 6);
+          for (let k = 0; k < len; k += 2) {
+            const wob = Math.round(Math.sin((k + t.x) / 9) * 2);
+            s.fillRect(o(t.x + wob, t.y + k), 2, 3, (k + f) % 6 < 3 ? 11 : 9);
+          }
+          const dropY = t.y + ((f * 9) % 130);
+          this.disc(t.x + 1, dropY, 3, 11);
+          this.disc(t.x, dropY - 1, 1, 15);
+        }
+        // Уголки рта вниз.
+        this.line(mouthX - 22, mouthY + 6, mouthX - 8, mouthY, 0, 2);
+        this.line(mouthX + 8, mouthY, mouthX + 22, mouthY + 6, 0, 2);
+        s.fillRect(o(330, shoutY - 4), 50, 300, 0);
+        if (f % 3 !== 2) this.printBig(shout, shoutX, shoutY, sc, 11, 1);
+        await this.m.audio.sound(f % 2 ? 330 : 300, 110);
+        await this.delay(90);
+      }
+    }
+    this.drain();
+    await this.waitKey(mode === 'laugh' ? 3000 : 2500);
+    // Возврат к сцене.
+    this.restore(0, 0, SCREEN_W, 350);
+    this.drawArrow(this.arrowAngle);
+    for (let i = 0; i < this.members.length; i += 1) this.drawCaption(i, 0, i === this.cur);
+  }
+
+  /** Открытый в хохоте рот. */
+  private mouth(cx: number, cy: number, rx: number, ry: number) {
+    const b = this.buf;
+    for (let y = -ry; y <= ry; y += 1) {
+      for (let x = -rx; x <= rx; x += 1) {
+        const d = (x * x) / (rx * rx) + (y * y) / (ry * ry);
+        if (d > 1) continue;
+        let c = d > 0.7 ? 4 : 0;
+        if (d <= 0.7 && y < -ry * 0.35) c = (x + 64) % 6 === 0 ? 7 : 15; // зубы
+        else if (d <= 0.7 && y > ry * 0.3) c = 12; // язык
+        b[(cy + y) * SCREEN_W + cx + x] = c;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- final
+
+  private drawPizza(cx: number, top: number) {
+    const buf = this.buf;
+    const w = 90;
+    const h = 100;
+    fillTri(buf, SCREEN_W, 0, 0, [cx - w / 2, top + 8], [cx + w / 2, top + 8], [cx, top + h], 6);
+    fillTri(buf, SCREEN_W, 0, 0, [cx - w / 2 + 6, top + 12], [cx + w / 2 - 6, top + 12], [cx, top + h - 8], 14);
+    // Сыр: светлые подтёки, больше ничего — «с одним сыром».
+    for (let i = 0; i < 9; i += 1) {
+      const px = cx - 22 + ((i * 37) % 44);
+      const py = top + 22 + ((i * 23) % 40);
+      this.disc(px, py, 3, 15);
+    }
+    // Корочка.
+    for (let y = 0; y < 10; y += 1) s4(buf, cx - w / 2 - 2, top + y, w + 4, y < 2 || y > 7 ? 4 : 6);
+    function s4(b: Uint8Array, x: number, y: number, ww: number, c: number) {
+      b.fill(c, y * SCREEN_W + x, y * SCREEN_W + x + ww);
+    }
+  }
+
   private async finale() {
     this.scene('final');
-    await this.hostTalk('Игра окончена!', 'Подводим итоги');
+    await this.hostTalk('Игра окончена!', `Счёт ${this.team}:${this.hall}`);
     await this.waitKey(2500);
     await this.hostSilent();
     const win = this.team > this.hall;
-    const draw = this.team === this.hall;
-    this.s.fillRect(0, 350, SCREEN_W, 0);
-    this.buf.set(this.img.pub2, 0);
-    this.box(60, 40, 520, 250, 1, 15);
-    this.box(64, 44, 512, 242, 1, 15);
-    this.printC('ИТОГИ ИГРЫ', 320, 54, 14, 14, 0, 16);
-    this.printC(this.teamName, 190, 90, 11, 14);
-    this.printC('ВЕДУЩИЙ', 450, 90, 11, 14);
-    const a = String(this.team);
-    const b = String(this.hall);
-    this.printBig(a, Math.round(190 - a.length * 16), 112, 4, 15, 0);
-    this.printBig(':', 312, 112, 4, 15, 0);
-    this.printBig(b, Math.round(450 - b.length * 16), 112, 4, 15, 0);
-    const verdict = draw ? 'НИЧЬЯ!' : win ? 'ПОБЕДИЛИ ЗНАТОКИ!' : 'ПОБЕДИЛ ВЕДУЩИЙ!';
-    this.printC(verdict, 320, 190, win ? 10 : 12, 14, 0, 16);
-    this.printC(`Сыграно вопросов: ${this.stage}`, 320, 224, 7, 8);
-    this.printC('ПРОБЕЛ — новая игра', 320, 266, 7, 8);
-    this.s.fillRect(o(0, 336), 14, SCREEN_W, 0);
-    for (let i = 0; i < 8; i += 1) await this.m.audio.sound(win ? 500 + i * 100 : 600 - i * 60, 60);
     this.log(`final:${this.team}:${this.hall}`);
+    if (!win) {
+      this.scene('final-lose');
+      await this.hostFullScreen('laugh', [`Счёт ${this.team}:${this.hall}.`, 'Я же говорил!'], 'ПРИХОДИТЕ ЕЩЕ!');
+      this.s.fillRect(0, 350, SCREEN_W, 0);
+      for (let y = 0; y < 350; y += 4) this.s.fillRect(o(0, y), 1, SCREEN_W, 4);
+      this.drawHostFull(0, 0);
+      this.mouth(10 + 178, 216, 22, 12);
+      this.printBig('ПРИХОДИТЕ', 330, 70, 3, 14, 4);
+      this.printBig('ЕЩЕ!', 400, 120, 3, 14, 4);
+      this.box(340, 200, 280, 40, 0, 7);
+      this.printC(`${this.teamName}  ${this.team} : ${this.hall}  ВЕДУЩИЙ`.slice(0, 34), 480, 213, 15, 14);
+      this.printC('ПРОБЕЛ — новая игра', 480, 320, 7, 8);
+      for (let i = 0; i < 10; i += 1) await this.m.audio.sound(500 - (i % 5) * 50, 70);
+    } else {
+      this.scene('final-win');
+      const s = this.s;
+      s.fillRect(0, 350, SCREEN_W, 0);
+      this.buf.set(this.img.pub2, 0);
+      // Сертификат.
+      this.box(40, 18, 560, 316, 6, 14);
+      this.box(46, 24, 548, 304, 15, 6);
+      this.box(50, 28, 540, 296, 15, 14);
+      this.printBig('СЕРТИФИКАТ', 320 - 5 * 24, 38, 3, 4, 14);
+      this.printC('ВЫДАН КОМАНДЕ', 320, 90, 8, 8, 0, 8);
+      this.printC(this.teamName, 320, 102, 1, 14, 0, 16);
+      this.printC(`за победу над ведущим со счётом ${this.team}:${this.hall}`, 320, 122, 0, 8);
+      this.printC('ДАЁТ ПРАВО НА:', 380, 150, 4, 14);
+      this.printC('1. КУСОК ПИЦЦЫ', 380, 176, 0, 14);
+      this.printC('С ОДНИМ СЫРОМ', 380, 194, 0, 14);
+      this.printC('2. ПОСЕЩЕНИЕ', 380, 222, 0, 14);
+      this.printC('МАССАЖНОГО САЛОНА', 380, 240, 0, 14);
+      this.drawPizza(150, 150);
+      this.drawSponsor(477, 290, 0);
+      s.fillRect(o(80, 304), 1, 140, 0);
+      this.printC('ВЕДУЩИЙ', 150, 308, 8, 8);
+      this.printC('ПРОБЕЛ — новая игра', 320, 338, 15, 8);
+      s.fillRect(o(0, 336), 1, SCREEN_W, 0);
+      for (let i = 0; i < 8; i += 1) await this.m.audio.sound(500 + i * 100, 60);
+    }
     this.drain();
     await this.waitKey(INFINITE);
   }
@@ -1085,14 +1195,6 @@ function decode866(bytes: Uint8Array): string {
 }
 
 /** Ё→Е, строчные → прописные (для CP866). */
-function plural(n: number, one: string, few: string, many: string): string {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
-}
-
 function normBytes(bytes: Uint8Array): number[] {
   return [...bytes].map((b) => {
     if (b === 0xf0 || b === 0xf1) return 0x85;

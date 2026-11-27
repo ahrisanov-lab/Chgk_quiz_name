@@ -34,8 +34,7 @@ if (!app) {
 app.innerHTML = `
   <main class="studio">
     <header class="masthead">
-      <h1 class="wordmark" aria-label="Поле Чудес: ЧГК">ПОЛЕ&nbsp;ЧУДЕС&nbsp;<span class="wordmark-2">ЧГК</span></h1>
-      <p class="tagline">ИНТЕЛЛЕКТ-ШОУ В ПИВНЯКЕ&nbsp;·&nbsp;DOS&nbsp;1993&nbsp;→&nbsp;2026</p>
+      <h1 class="wordmark" aria-label="Что? Где? Когда?">ЧТО?&nbsp;ГДЕ?&nbsp;<span class="wordmark-2">КОГДА?</span></h1>
     </header>
 
     <section id="play-view" class="play-panel">
@@ -46,9 +45,7 @@ app.innerHTML = `
       <div id="question-card" hidden><p class="qc-head"></p><p class="qc-text"></p></div>
 
       <div id="touch-controls" aria-label="Сенсорное управление">
-        <button id="btn-left" type="button" class="key key-arrow" aria-label="Рука влево">◀</button>
         <button id="btn-space" type="button" class="key key-space">ПРОБЕЛ&nbsp;·&nbsp;ДАЛЕЕ</button>
-        <button id="btn-right" type="button" class="key key-arrow" aria-label="Рука вправо">▶</button>
         <button id="btn-enter" type="button" class="key key-enter">ВВОД</button>
       </div>
 
@@ -65,7 +62,7 @@ app.innerHTML = `
         <button id="fullscreen-btn" type="button">На весь экран</button>
       </div>
 
-      <p class="hint keys-hint">ПРОБЕЛ / клик / тап по экрану — начать, крутить волчок, дальше · ←/→ — рука ·
+      <p class="hint keys-hint">ПРОБЕЛ / клик / тап по экрану — начать, крутить волчок, дальше ·
         буквы + ENTER — название команды и ответ · Ctrl+S — звук · ESC — новая игра</p>
       <pre id="game-status" class="statusline">Загрузка ресурсов...</pre>
     </section>
@@ -86,8 +83,6 @@ const restartBtn = requireElement<HTMLButtonElement>('#restart-btn');
 const soundToggleBtn = requireElement<HTMLButtonElement>('#sound-toggle');
 const fullscreenBtn = requireElement<HTMLButtonElement>('#fullscreen-btn');
 const gameStatus = requireElement<HTMLPreElement>('#game-status');
-const btnLeft = requireElement<HTMLButtonElement>('#btn-left');
-const btnRight = requireElement<HTMLButtonElement>('#btn-right');
 const btnSpace = requireElement<HTMLButtonElement>('#btn-space');
 const btnEnter = requireElement<HTMLButtonElement>('#btn-enter');
 const entryBar = requireElement<HTMLFormElement>('#entry-bar');
@@ -326,8 +321,6 @@ function bindHoldKey(button: HTMLButtonElement, key: string, autoRepeat = false)
   button.addEventListener('pointerleave', release);
 }
 
-bindHoldKey(btnLeft, 'ArrowLeft', true);
-bindHoldKey(btnRight, 'ArrowRight', true);
 bindHoldKey(btnSpace, ' ');
 bindHoldKey(btnEnter, 'Enter');
 
@@ -478,7 +471,7 @@ async function fetchBin(path: string): Promise<Uint8Array> {
 }
 
 async function loadAssets(): Promise<void> {
-  const [libJson, fntJson, csvText, pub1, pub2, host, vobla] = await Promise.all([
+  const [libJson, fntJson, csvText, pub1, pub2, host, vobla, hostFull] = await Promise.all([
     fetchJsonAsset<LibJson>(`${ASSETS}POLE2.LIB.json`),
     fetchJsonAsset<FntJson>(`${ASSETS}POLE.FNT.json`),
     fetch(`${BASE}questions.csv`).then((r) => {
@@ -489,6 +482,7 @@ async function loadAssets(): Promise<void> {
     fetchBin(`${ASSETS}chgk/pub2.bin`),
     fetchBin(`${ASSETS}chgk/host.bin`),
     fetchBin(`${ASSETS}chgk/vobla.bin`),
+    fetchBin(`${ASSETS}chgk/hostfull.bin`),
   ]);
   const [libSprites, fntAtlases] = await Promise.all([
     Promise.all(libJson.sprites.map((sprite) => fetchLibSprite(sprite.file))),
@@ -500,7 +494,7 @@ async function loadAssets(): Promise<void> {
     fntJson.planes.map((plane, i) => fontPlaneFromRgba(fntAtlases[i], plane.height)),
   );
   questions = parseQuestionsCsv(csvText);
-  images = { pub1, pub2, host, vobla };
+  images = { pub1, pub2, host, vobla, hostFull };
   void gameLoop();
 }
 
