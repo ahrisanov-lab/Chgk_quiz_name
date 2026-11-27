@@ -1,0 +1,506 @@
+import './style.css';
+import { fntFromPlanes, type FntJson, type PoleFonts } from './assets/fnt';
+import { libFromSprites, type LibJson, type PoleLib, type SpritePixels } from './assets/lib';
+import { decodeCp866 } from './encoding/cp866';
+import { PwmAudio, WebAudioOutput } from './engine/audio';
+import { GameInput } from './engine/input';
+import { BorlandRng } from './engine/rng';
+import { CanvasPresenter, Screen } from './engine/screen';
+import { RealClock } from './engine/timing';
+import type { Machine } from './engine/types';
+import { fontPlaneFromRgba, rgbaToIndexed, type RgbaImage } from './assets/spriteImage';
+import { createChgkDebug, parseQuestionsCsv, runChgk, type ChgkDebug, type ChgkImages, type ChgkQuestion } from './game/chgk';
+import { defaultRenderSpec } from './spec';
+
+const BASE = import.meta.env.BASE_URL;
+const ASSETS = `${BASE}assets/`;
+
+declare global {
+  interface Window {
+    __chgk?: {
+      state: () => (ChgkDebug & { entry: number[] | null }) | null;
+      ready: () => boolean;
+      questions: () => number;
+      key: (k: string) => void;
+    };
+  }
+}
+
+const app = document.querySelector<HTMLDivElement>('#app');
+if (!app) {
+  throw new Error('Missing #app root element');
+}
+
+app.innerHTML = `
+  <main class="studio">
+    <header class="masthead">
+      <h1 class="wordmark" aria-label="Поле Чудес: ЧГК">ПОЛЕ&nbsp;ЧУДЕС&nbsp;<span class="wordmark-2">ЧГК</span></h1>
+      <p class="tagline">ИНТЕЛЛЕКТ-ШОУ В ПИВНЯКЕ&nbsp;·&nbsp;DOS&nbsp;1993&nbsp;→&nbsp;2026</p>
+    </header>
+
+    <section id="play-view" class="play-panel">
+      <div class="crt-frame">
+        <canvas id="screen" width="640" height="350" aria-label="Игровой экран"></canvas>
+      </div>
+
+      <div id="touch-controls" aria-label="Сенсорное управление">
+        <button id="btn-left" type="button" class="key key-arrow" aria-label="Рука влево">◀</button>
+        <button id="btn-space" type="button" class="key key-space">ПРОБЕЛ&nbsp;·&nbsp;ДАЛЕЕ</button>
+        <button id="btn-right" type="button" class="key key-arrow" aria-label="Рука вправо">▶</button>
+        <button id="btn-enter" type="button" class="key key-enter">ВВОД</button>
+      </div>
+
+      <form id="entry-bar" autocomplete="off">
+        <label for="entry-input" class="entry-label">Ответ:</label>
+        <input id="entry-input" type="text" autocapitalize="characters" autocorrect="off"
+          spellcheck="false" enterkeyhint="done" lang="ru" placeholder="команда или ответ…" />
+        <button type="submit" class="key key-enter">ОК</button>
+      </form>
+
+      <div class="deck">
+        <button id="restart-btn" type="button">Новая игра</button>
+        <button id="sound-toggle" type="button">Звук: ВЫКЛ</button>
+        <button id="fullscreen-btn" type="button">На весь экран</button>
+      </div>
+
+      <p class="hint keys-hint">ПРОБЕЛ / клик / тап по экрану — начать, крутить волчок, дальше · ←/→ — рука ·
+        буквы + ENTER — название команды и ответ · Ctrl+S — звук · ESC — новая игра</p>
+      <pre id="game-status" class="statusline">Загрузка ресурсов...</pre>
+    </section>
+  </main>
+`;
+
+function requireElement<T extends Element>(selector: string): T {
+  const element = document.querySelector<T>(selector);
+  if (!element) {
+    throw new Error(`Missing required element: ${selector}`);
+  }
+  return element;
+}
+
+const canvas = requireElement<HTMLCanvasElement>('#screen');
+const playView = requireElement<HTMLElement>('#play-view');
+const restartBtn = requireElement<HTMLButtonElement>('#restart-btn');
+const soundToggleBtn = requireElement<HTMLButtonElement>('#sound-toggle');
+const fullscreenBtn = requireElement<HTMLButtonElement>('#fullscreen-btn');
+const gameStatus = requireElement<HTMLPreElement>('#game-status');
+const btnLeft = requireElement<HTMLButtonElement>('#btn-left');
+const btnRight = requireElement<HTMLButtonElement>('#btn-right');
+const btnSpace = requireElement<HTMLButtonElement>('#btn-space');
+const btnEnter = requireElement<HTMLButtonElement>('#btn-enter');
+const entryBar = requireElement<HTMLFormElement>('#entry-bar');
+const entryInput = requireElement<HTMLInputElement>('#entry-input');
+
+const params = new URLSearchParams(window.location.search);
+const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
+const speedFactor = Math.max(0.1, Number.parseFloat(params.get('fast') ?? '1') || 1);
+
+let spriteLib: PoleLib | null = null;
+let fontPlanes: PoleFonts | null = null;
+let questions: ChgkQuestion[] = [];
+let images: ChgkImages | null = null;
+
+const audioOutput = new WebAudioOutput();
+let soundEnabled: boolean = params.get('sound') === '0' ? false : true;
+
+interface RunHandle {
+  controller: AbortController;
+  input: GameInput;
+  audio: PwmAudio;
+  state: ChgkDebug;
+}
+
+let currentRun: RunHandle | null = null;
+let runCounter = 0;
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+}
+
+function updateSoundButton(): void {
+  soundToggleBtn.textContent = `Звук: ${soundEnabled ? 'ВКЛ' : 'ВЫКЛ'}`;
+}
+
+function setSoundEnabled(value: boolean): void {
+  soundEnabled = value;
+  if (currentRun) {
+    currentRun.audio.enabled = value;
+  }
+  if (value) {
+    audioOutput.unlock().catch(() => {});
+  }
+  updateSoundButton();
+}
+
+function abortCurrentRun(reason: string): void {
+  currentRun?.controller.abort(new DOMException(reason, 'AbortError'));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+async function gameLoop(): Promise<void> {
+  for (;;) {
+    runCounter += 1;
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    const screen = new Screen();
+    if (spriteLib) screen.setSprites(spriteLib.sprites);
+    if (fontPlanes) screen.setFonts(fontPlanes);
+
+    const clock = new RealClock(speedFactor, signal);
+    const rng = new BorlandRng(Number.isNaN(seedParam) ? (Date.now() ^ (runCounter << 16)) >>> 0 : seedParam >>> 0);
+    const input = new GameInput(screen, clock, signal);
+    const audio = new PwmAudio(clock, rng, audioOutput);
+    audio.enabled = soundEnabled;
+    input.onEscape = () => abortCurrentRun('escape-restart');
+    input.onBossKey = () => setSoundEnabled(false);
+    input.onToggleSound = () => setSoundEnabled(!soundEnabled);
+
+    const machine: Machine = { screen, input, audio, clock, rng, signal };
+    const state = createChgkDebug();
+    currentRun = { controller, input, audio, state };
+
+    const presenter = new CanvasPresenter(screen, canvas, defaultRenderSpec.palette, () => input.textEntry);
+    presenter.start();
+    gameStatus.textContent = `Вопросов в базе для игры: ${questions.length}. Нажмите ПРОБЕЛ или тапните по экрану.`;
+
+    try {
+      await runChgk({
+        machine,
+        questions,
+        images: images!,
+        spriteSize: (id) => {
+          const sp = spriteLib!.sprites[id];
+          return { width: sp.width, height: sp.height };
+        },
+        state,
+      });
+      gameStatus.textContent = 'Игра завершена. Новая игра...';
+    } catch (error) {
+      if (!signal.aborted) {
+        const message = error instanceof Error ? error.message : String(error);
+        gameStatus.textContent = `Ошибка игры: ${message} — перезапуск через 2 с.`;
+        console.error(error);
+        await sleep(1700);
+      } else {
+        gameStatus.textContent = 'Перезапуск...';
+      }
+    } finally {
+      presenter.stop();
+      currentRun = null;
+    }
+    await sleep(300);
+  }
+}
+
+function unlockAudio(): void {
+  audioOutput.unlock().catch(() => {});
+}
+
+function toggleFullscreen(): void {
+  if (document.fullscreenElement) {
+    void document.exitFullscreen().catch(() => {});
+  } else {
+    void canvas.requestFullscreen().catch(() => {});
+  }
+}
+
+document.addEventListener('keydown', (event) => {
+  const run = currentRun;
+  if (!run || isTypingTarget(event.target)) {
+    return;
+  }
+  if (event.ctrlKey && (event.code === 'KeyS' || event.key === 's' || event.key === 'S')) {
+    event.preventDefault();
+    setSoundEnabled(!soundEnabled);
+    return;
+  }
+  if (event.altKey && event.key === 'Enter') {
+    event.preventDefault();
+    toggleFullscreen();
+    return;
+  }
+  if (event.key === 'Escape') {
+    run.input.onEscape?.();
+    return;
+  }
+  if (event.key === 'Tab') {
+    event.preventDefault();
+    run.input.onBossKey?.();
+    return;
+  }
+  if (event.key === ' ' || event.key === 'Enter' || event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Backspace') {
+    event.preventDefault();
+  }
+  unlockAudio();
+  run.input.handleKey(event.key, { alt: event.altKey, ctrl: event.ctrlKey });
+});
+
+document.addEventListener('keyup', (event) => {
+  currentRun?.input.handleKeyUp(event.key);
+});
+
+canvas.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  unlockAudio();
+  currentRun?.input.pointerDown();
+});
+
+canvas.addEventListener('pointerup', () => {
+  currentRun?.input.pointerUp();
+});
+
+restartBtn.addEventListener('click', () => {
+  abortCurrentRun('manual-restart');
+});
+
+soundToggleBtn.addEventListener('click', () => {
+  setSoundEnabled(!soundEnabled);
+});
+
+fullscreenBtn.addEventListener('click', () => {
+  toggleFullscreen();
+});
+if (typeof document.documentElement.requestFullscreen !== 'function') {
+  fullscreenBtn.classList.add('is-hidden');
+}
+
+// --------------------------------------------------- touch controls (Safari)
+
+// Reveal the on-screen keys once a real touch happens (plus the CSS
+// pointer:coarse media query for first paint).
+window.addEventListener(
+  'pointerdown',
+  (event) => {
+    if (event.pointerType === 'touch') {
+      document.body.classList.add('touch');
+    }
+  },
+  { capture: true },
+);
+
+/**
+ * On-screen key with HOLD semantics: pointer down = key held (the game's
+ * hand loops POLL the KeyPressed event, so a fire-and-release tap would be
+ * consumed by nothing), pointer up/cancel = key released. Arrows auto-repeat
+ * like a held keyboard key.
+ */
+function bindHoldKey(button: HTMLButtonElement, key: string, autoRepeat = false): void {
+  let repeatTimer: number | null = null;
+  const stopRepeat = (): void => {
+    if (repeatTimer !== null) {
+      window.clearTimeout(repeatTimer);
+      repeatTimer = null;
+    }
+  };
+  button.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    unlockAudio();
+    currentRun?.input.handleKey(key);
+    if (autoRepeat) {
+      stopRepeat();
+      const tick = (): void => {
+        currentRun?.input.handleKey(key);
+        repeatTimer = window.setTimeout(tick, 130);
+      };
+      repeatTimer = window.setTimeout(tick, 380);
+    }
+  });
+  const release = (): void => {
+    stopRepeat();
+    currentRun?.input.handleKeyUp(key);
+  };
+  button.addEventListener('pointerup', release);
+  button.addEventListener('pointercancel', release);
+  button.addEventListener('pointerleave', release);
+}
+
+bindHoldKey(btnLeft, 'ArrowLeft', true);
+bindHoldKey(btnRight, 'ArrowRight', true);
+bindHoldKey(btnSpace, ' ');
+bindHoldKey(btnEnter, 'Enter');
+
+// ------------------------------------------- mobile text entry (iOS Safari)
+
+/** Mirrors what the game has actually accepted into its CP866 buffer. */
+let entryForwarded = '';
+
+window.setInterval(() => {
+  const entry = currentRun?.input.textEntry ?? null;
+  const active = entry !== null;
+  entryBar.classList.toggle('active', active);
+  if (!active) {
+    if (entryInput.value.length > 0) {
+      entryInput.value = '';
+    }
+    entryForwarded = '';
+    return;
+  }
+  entryInput.maxLength = entry.maxLen;
+  if (document.activeElement !== entryInput) {
+    const accepted = decodeCp866(new Uint8Array(entry.bytes));
+    entryInput.value = accepted;
+    entryForwarded = accepted;
+  }
+}, 150);
+
+entryInput.addEventListener('input', () => {
+  const run = currentRun;
+  const entry = run?.input.textEntry;
+  if (!run || !entry) {
+    return;
+  }
+  const next = entryInput.value;
+  let common = 0;
+  while (common < entryForwarded.length && common < next.length && entryForwarded[common] === next[common]) {
+    common += 1;
+  }
+  for (let i = entryForwarded.length; i > common; i -= 1) {
+    run.input.handleKey('Backspace');
+  }
+  for (const ch of next.slice(common)) {
+    run.input.handleKey(ch);
+  }
+  // The game is authoritative (uppercase, CP866 filter, max length).
+  const accepted = decodeCp866(new Uint8Array(entry.bytes));
+  entryForwarded = accepted;
+  if (entryInput.value !== accepted) {
+    entryInput.value = accepted;
+  }
+});
+
+entryBar.addEventListener('submit', (event) => {
+  event.preventDefault();
+  currentRun?.input.handleKey('Enter');
+  currentRun?.input.handleKeyUp('Enter');
+  entryInput.blur();
+});
+
+
+// ------------------------------------------------------------ asset loading
+
+async function fetchJsonAsset<T>(path: string): Promise<T> {
+  const response = await fetch(path);
+  if (!response.ok) {
+    throw new Error(`Failed to load ${path}: ${response.status}`);
+  }
+  return (await response.json()) as T;
+}
+
+/**
+ * Fetches and decodes one of the lossless WebP asset images to raw RGBA.
+ * Decoding must be exact for rgbaToIndexed to recover the palette indices;
+ * createImageBitmap is asked to skip color-space conversion, with an
+ * HTMLImageElement fallback for browsers that reject those options (the
+ * images are untagged sRGB and fully opaque, so both paths decode 1:1).
+ */
+async function fetchWebpAsset(path: string): Promise<RgbaImage> {
+  const response = await fetch(path);
+  if (!response.ok) {
+    throw new Error(`Failed to load ${path}: ${response.status}`);
+  }
+  const blob = await response.blob();
+
+  let source: ImageBitmap | HTMLImageElement;
+  try {
+    source = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  } catch {
+    source = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      const url = URL.createObjectURL(blob);
+      image.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(image);
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error(`Failed to decode ${path}`));
+      };
+      image.src = url;
+    });
+  }
+
+  const width = source.width;
+  const height = source.height;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) {
+    throw new Error('2d canvas context unavailable for asset decoding');
+  }
+  context.drawImage(source, 0, 0);
+  const imageData = context.getImageData(0, 0, width, height);
+  return { width, height, rgba: new Uint8Array(imageData.data.buffer, 0, width * height * 4) };
+}
+
+async function fetchLibSprite(file: string): Promise<SpritePixels> {
+  const image = await fetchWebpAsset(`${ASSETS}${file}`);
+  return {
+    width: image.width,
+    height: image.height,
+    pixels: rgbaToIndexed(image, defaultRenderSpec.palette),
+  };
+}
+
+
+async function fetchBin(path: string): Promise<Uint8Array> {
+  const response = await fetch(path);
+  if (!response.ok) {
+    throw new Error(`Failed to load ${path}: ${response.status}`);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+async function loadAssets(): Promise<void> {
+  const [libJson, fntJson, csvText, pub1, pub2, host] = await Promise.all([
+    fetchJsonAsset<LibJson>(`${ASSETS}POLE2.LIB.json`),
+    fetchJsonAsset<FntJson>(`${ASSETS}POLE.FNT.json`),
+    fetch(`${BASE}questions.csv`).then((r) => {
+      if (!r.ok) throw new Error(`questions.csv: ${r.status}`);
+      return r.text();
+    }),
+    fetchBin(`${ASSETS}chgk/pub1.bin`),
+    fetchBin(`${ASSETS}chgk/pub2.bin`),
+    fetchBin(`${ASSETS}chgk/host.bin`),
+  ]);
+  const [libSprites, fntAtlases] = await Promise.all([
+    Promise.all(libJson.sprites.map((sprite) => fetchLibSprite(sprite.file))),
+    Promise.all(fntJson.planes.map((plane) => fetchWebpAsset(`${ASSETS}${plane.file}`))),
+  ]);
+  spriteLib = libFromSprites(libJson, libSprites);
+  fontPlanes = fntFromPlanes(
+    fntJson,
+    fntJson.planes.map((plane, i) => fontPlaneFromRgba(fntAtlases[i], plane.height)),
+  );
+  questions = parseQuestionsCsv(csvText);
+  images = { pub1, pub2, host };
+  void gameLoop();
+}
+
+window.__chgk = {
+  state: () => (currentRun ? { ...currentRun.state, entry: currentRun.input.textEntry ? [...currentRun.input.textEntry.bytes] : null } : null),
+  ready: () => currentRun !== null,
+  questions: () => questions.length,
+  key: (k: string) => {
+    currentRun?.input.handleKey(k);
+    currentRun?.input.handleKeyUp(k);
+  },
+};
+
+updateSoundButton();
+void playView;
+loadAssets().catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error);
+  gameStatus.textContent = `Ошибка загрузки ресурсов: ${message}`;
+  console.error(error);
+});
