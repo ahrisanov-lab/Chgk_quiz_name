@@ -43,6 +43,8 @@ app.innerHTML = `
         <canvas id="screen" width="640" height="350" aria-label="Игровой экран"></canvas>
       </div>
 
+      <div id="question-card" hidden><p class="qc-head"></p><p class="qc-text"></p></div>
+
       <div id="touch-controls" aria-label="Сенсорное управление">
         <button id="btn-left" type="button" class="key key-arrow" aria-label="Рука влево">◀</button>
         <button id="btn-space" type="button" class="key key-space">ПРОБЕЛ&nbsp;·&nbsp;ДАЛЕЕ</button>
@@ -334,6 +336,20 @@ bindHoldKey(btnEnter, 'Enter');
 /** Mirrors what the game has actually accepted into its CP866 buffer. */
 let entryForwarded = '';
 
+const questionCard = requireElement<HTMLDivElement>('#question-card');
+let shownQuestion: string | null = null;
+window.setInterval(() => {
+  const q = currentRun?.state.question ?? null;
+  if (q === shownQuestion) return;
+  shownQuestion = q;
+  questionCard.hidden = q === null;
+  if (q !== null) {
+    const [head, ...rest] = q.split('\n');
+    questionCard.querySelector('.qc-head')!.textContent = head;
+    questionCard.querySelector('.qc-text')!.textContent = rest.join('\n');
+  }
+}, 150);
+
 window.setInterval(() => {
   const entry = currentRun?.input.textEntry ?? null;
   const active = entry !== null;
@@ -462,7 +478,7 @@ async function fetchBin(path: string): Promise<Uint8Array> {
 }
 
 async function loadAssets(): Promise<void> {
-  const [libJson, fntJson, csvText, pub1, pub2, host] = await Promise.all([
+  const [libJson, fntJson, csvText, pub1, pub2, host, vobla] = await Promise.all([
     fetchJsonAsset<LibJson>(`${ASSETS}POLE2.LIB.json`),
     fetchJsonAsset<FntJson>(`${ASSETS}POLE.FNT.json`),
     fetch(`${BASE}questions.csv`).then((r) => {
@@ -472,6 +488,7 @@ async function loadAssets(): Promise<void> {
     fetchBin(`${ASSETS}chgk/pub1.bin`),
     fetchBin(`${ASSETS}chgk/pub2.bin`),
     fetchBin(`${ASSETS}chgk/host.bin`),
+    fetchBin(`${ASSETS}chgk/vobla.bin`),
   ]);
   const [libSprites, fntAtlases] = await Promise.all([
     Promise.all(libJson.sprites.map((sprite) => fetchLibSprite(sprite.file))),
@@ -483,7 +500,7 @@ async function loadAssets(): Promise<void> {
     fntJson.planes.map((plane, i) => fontPlaneFromRgba(fntAtlases[i], plane.height)),
   );
   questions = parseQuestionsCsv(csvText);
-  images = { pub1, pub2, host };
+  images = { pub1, pub2, host, vobla };
   void gameLoop();
 }
 

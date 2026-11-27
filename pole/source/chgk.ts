@@ -23,6 +23,7 @@ export interface ChgkImages {
   pub1: Uint8Array; // 640x336
   pub2: Uint8Array; // 640x336
   host: Uint8Array; // 152x153
+  vobla: Uint8Array; // 640x350
 }
 
 export interface ChgkDebug {
@@ -32,6 +33,8 @@ export interface ChgkDebug {
   team: number;
   hall: number;
   sector: string;
+  /** Текущий вопрос (дублируется обычным шрифтом под экраном). */
+  question: string | null;
   log: string[];
 }
 
@@ -44,7 +47,7 @@ export interface ChgkContext {
 }
 
 export function createChgkDebug(): ChgkDebug {
-  return { scene: 'splash', stage: 0, answer: '', team: 0, hall: 0, sector: '', log: [] };
+  return { scene: 'splash', stage: 0, answer: '', team: 0, hall: 0, sector: '', question: null, log: [] };
 }
 
 // ------------------------------------------------------------------ constants
@@ -63,7 +66,6 @@ const S = {
   ICON_25: 14,
   ICON_50: 15,
   LETTER_BACK1: 18,
-  SNIKERS: 28,
   HAND: 29,
   MONEY: 30,
   SPEECH_BUBBLE: 35,
@@ -71,7 +73,6 @@ const S = {
   BOX_OPENED: 37,
   BOX_MONEY: 38,
   SPEECH_BUBBLE2: 39,
-  LOGO_POLE: 46,
 } as const;
 
 const CHARACTERS = [
@@ -581,6 +582,7 @@ class ChgkGame {
     this.s.fillRect(base + o(this.cellX(0) - 2, CELL_Y - 2), 23, n * 16 + 2, 0);
     for (let i = 0; i < n; i += 1) {
       const x = this.cellX(i);
+      if (this.answer[i] === 0x20) continue; // пробел между словами — пустой промежуток
       this.s.fillRect(base + o(x, CELL_Y), 19, 14, this.opened[i] ? 7 : 8);
       if (this.opened[i]) this.s.print(this.answer.subarray(i, i + 1), base + o(x + 3, CELL_Y + 2), 0, 14, 8);
     }
@@ -598,7 +600,7 @@ class ChgkGame {
     const mx = x + 20;
     const my = 26;
     if (value === 0) {
-      this.both((base) => this.s.drawSprite(S.SNIKERS, base + o(x + 25, my + 6), 2));
+      this.both((base) => this.drawSponsor(x + 14, my + 4, base));
       return;
     }
     if (animate) {
@@ -615,6 +617,16 @@ class ChgkGame {
       this.printOutlined(text, mx + 36 - (text.length << 2), my + 5, 15, 14, base);
     });
     this.scene(this.ctx.state.scene);
+  }
+
+  /** Логотип BODY IMPULSE вместо «Сникерса» оригинала. */
+  private drawSponsor(x: number, y: number, base: number) {
+    this.box(x, y, 86, 20, 15, 0, base);
+    this.s.print('BI', base + o(x + 3, y + 3), 0, 14, 8);
+    this.s.print('BI', base + o(x + 4, y + 3), 0, 14, 8);
+    this.s.fillRect(base + o(x + 21, y + 3), 14, 1, 0);
+    this.s.print('BODY', base + o(x + 25, y + 2), 0, 8, 8);
+    this.s.print('IMPULSE', base + o(x + 25, y + 10), 0, 8, 8);
   }
 
   private drawMember(idx: number, base: number, active: boolean) {
@@ -670,78 +682,40 @@ class ChgkGame {
   private async splash() {
     this.scene('splash');
     const s = this.s;
+    const pic = this.img.vobla;
     s.fillRect(0, 350, SCREEN_W, 0);
-    let j = 0x159 * SCREEN_W + 20;
-    let k = 0x26c - 20;
-    for (let i = 0; i <= 0xa0; i += 1) {
-      s.fillChar(j, k, 7);
-      j -= 639;
-      k -= 2;
-      await this.delay(8);
+    // Фон «выплывает» снизу вверх.
+    for (let top = 350; top >= 0; top -= 5) {
+      this.buf.set(pic.subarray(0, (350 - top) * SCREEN_W), top * SCREEN_W);
+      if (top % 35 === 0) await this.m.audio.sound(200 + (350 - top), 4);
+      await this.delay(12);
     }
-    j = 185 * SCREEN_W + 180;
-    k = 280;
-    for (let i = 0; i <= 0xa0; i += 1) {
-      s.fillChar(j, k, 7);
-      s.line(20, 345, 180 - i, 185 - i);
-      s.line(460 + i, 185 - i, 620, 345);
-      j -= 641;
-      k += 2;
-      await this.delay(8);
-    }
-    j = 25 * SCREEN_W + 20;
-    do {
-      k = j;
-      for (let i = 0; i <= 8; i += 1) {
-        s.fillRect(k, 3, 10, 4);
-        k += 40 * SCREEN_W;
-      }
-      await this.delay(8);
-      j += 10;
-    } while (j <= 25 * SCREEN_W + 610);
-    j = 25 * SCREEN_W + 19;
-    do {
-      k = j;
-      for (let i = 0; i <= 12; i += 1) {
-        s.fillRect(k, 8, 3, 4);
-        k += 50;
-      }
-      await this.delay(8);
-      j += 8 * SCREEN_W;
-    } while (j <= 337 * SCREEN_W + 19);
+    this.buf.set(pic.subarray(0, 350 * SCREEN_W), 0);
+    await this.waitKey(800);
 
-    await this.waitKey(1200);
-    s.drawSprite(S.LOGO_POLE, 60 * SCREEN_W + 0x5a, 7);
-    await this.m.audio.sound(300, 40);
-    await this.waitKey(700);
-    this.printBig('ЧГК', 330, 96, 6, 1, 0);
-    await this.m.audio.sound(600, 60);
-    await this.waitKey(1500);
-
-    const title = 'ЧТО? ГДЕ? КОГДА?';
-    const bytes = encodeCp866(title);
-    let x = 36;
+    // Заголовок «ОТ ЧГК» по буквам, как «КАПИТАЛШОУ» в оригинале.
+    const title = '"ОТ ЧГК"';
+    const scale = 4;
+    let x = 390 - (title.length * 8 * scale) / 2;
     let freq = 0;
-    for (let i = 0; i < bytes.length; i += 1) {
-      const ch = bytes.subarray(i, i + 1);
-      const ofs = o(x, 238);
-      for (const d of [-641, -639, 639, 641, 640 + 639, 640 + 641]) s.print(ch, ofs + d, 0, 14, 8);
-      s.print(ch, ofs, 15, 14, 8);
-      s.print(ch, ofs + 640, 15, 14, 8);
-      x += 36;
-      freq += 80;
-      if (bytes[i] !== 0x20) {
+    for (const ch of title) {
+      this.printBig(ch, x, 10, scale, 14, 0);
+      x += 8 * scale;
+      freq += 100;
+      if (ch !== ' ') {
         await this.m.audio.sound(freq, 10);
-        await this.delay(180);
+        await this.delay(200);
       }
     }
+    await this.delay(300);
+    const sub = '20:00  МОСКВА';
+    this.printOutlined(sub, 390 - len866(sub) * 8, 74, 15, 14, 0, 16);
+    await this.m.audio.sound(800, 60);
 
-    this.printC('По мотивам "Поля Чудес" Димы Башурова (1993) и порта pole-chudes-2', 320, 2, 7, 8);
-    this.printC('Ведущий, пивняк и вопросы базы ЧГК - свои', 320, 12, 7, 8);
-    s.fillRect(o(0, 300), 50, SCREEN_W, 0);
-    this.printC('СПРАВКА: ПРОБЕЛ, клик или тап по экрану - крутить волчок и дальше.', 320, 303, 7, 8);
-    this.printC('Стрелки влево/вправо - рука. На вопрос - минута, ПРОБЕЛ - досрочный ответ.', 320, 313, 7, 8);
-    this.printC('Ответ (одно слово) набирается на клавиатуре, ВВОД - подтвердить.', 320, 323, 7, 8);
+    s.fillRect(o(0, 298), 52, SCREEN_W, 0);
+    this.printC('ПРОБЕЛ, клик или тап по экрану - крутить волчок и дальше.', 320, 301, 7, 8);
+    this.printC('Стрелки влево/вправо - рука. На вопрос - минута, ПРОБЕЛ - досрочно.', 320, 311, 7, 8);
+    this.printC('Ответ набирается на клавиатуре (пробелы ставятся сами), ВВОД - готово.', 320, 321, 7, 8);
     for (;;) {
       this.printC('НАЖМИТЕ ПРОБЕЛ ИЛИ ТАПНИТЕ ПО ЭКРАНУ, ЧТОБЫ НАЧАТЬ', 320, 337, 14, 8);
       if (await this.waitKey(600)) break;
@@ -772,7 +746,10 @@ class ChgkGame {
     this.help('ПРОБЕЛ — дальше');
     await this.updateScore('team', false);
     await this.updateScore('hall', false);
-    await this.hostTalk('Добрый вечер!', 'Играем в пивняке!');
+    await this.hostTalk('Добрый вечер!', 'Москва, 20:00.');
+    await this.waitKey(2500);
+    await this.hostSilent();
+    await this.hostTalk('В эфире игра', '"ОТ ЧГК"!');
     await this.waitKey(2500);
     await this.hostSilent();
     await this.hostTalk('Представляю', 'команду знатоков!');
@@ -806,7 +783,7 @@ class ChgkGame {
     while (await input.waitEnter(0)) {
       // сброс
     }
-    const entry = input.beginTextEntry(12, o(ex, CELL_Y + 1), 8);
+    const entry = input.beginTextEntry(12, o(ex, CELL_Y + 1), 8, undefined, true);
     await input.waitEnter(INFINITE);
     input.endTextEntry();
     const typed = new Uint8Array(entry.bytes);
@@ -825,7 +802,7 @@ class ChgkGame {
 
   private async chooseQuestion(q: ChgkQuestion) {
     this.answer = encodeCp866(normalizeAnswer(q.answer));
-    this.opened = new Array(this.answer.length).fill(false);
+    this.opened = [...this.answer].map((b) => b === 0x20 || b === 0x2d);
     this.ctx.state.answer = q.answer;
     this.both((base) => this.drawBoard(base));
   }
@@ -963,6 +940,7 @@ class ChgkGame {
   }
 
   private closePanel() {
+    this.ctx.state.question = null;
     this.restore(QX, QY, QW, QH);
     this.redrawArrowArea();
     for (let i = 0; i < this.members.length; i += 1) this.drawCaption(i, 0, i === this.cur);
@@ -972,6 +950,7 @@ class ChgkGame {
     this.scene('question');
     await this.hostTalk('Внимание,', 'вопрос!');
     this.drawQuestionPanel(q, this.stage + 1, stake);
+    this.ctx.state.question = `Вопрос ${this.stage + 1} из 8 · на кону: ${stake}\n${q.question}`;
     await this.m.audio.sound(440, 120);
     await this.hostSilent();
     await this.hostTalk('Время пошло!', 'У вас минута.');
@@ -1006,12 +985,17 @@ class ChgkGame {
     const input = this.m.input;
     for (let i = 0; i < this.answer.length; i += 1) {
       if (!this.opened[i]) this.s.fillRect(o(this.cellX(i), CELL_Y), 19, 14, 7);
+      else if (this.answer[i] === 0x2d) this.s.fillRect(o(this.cellX(i), CELL_Y), 19, 14, 7);
     }
     this.drain();
     while (await input.waitEnter(0)) {
       // сброс
     }
-    const entry = input.beginTextEntry(this.answer.length, o(this.cellX(0) + 3, CELL_Y + 2), 16);
+    const seps = new Map<number, number>();
+    this.answer.forEach((b, i) => {
+      if (b === 0x20 || b === 0x2d) seps.set(i, b);
+    });
+    const entry = input.beginTextEntry(this.answer.length, o(this.cellX(0) + 3, CELL_Y + 2), 16, seps.size ? seps : undefined);
     await input.waitEnter(INFINITE);
     input.endTextEntry();
     const typed = normBytes(new Uint8Array(entry.bytes));
@@ -1146,7 +1130,12 @@ class ChgkGame {
     await this.m.audio.sound(220, 80);
     await this.waitKey(1800);
     await this.hostSilent();
-    await this.hostTalk('Загадано слово', `из ${this.answer.length} букв`);
+    {
+      const words = this.ctx.state.answer.split(/[ -]/).length;
+      const letters = [...this.answer].filter((b) => b !== 0x20 && b !== 0x2d).length;
+      if (words > 1) await this.hostTalk(`Ответ из ${words} слов,`, `всего ${letters} ${plural(letters, 'буква', 'буквы', 'букв')}`);
+      else await this.hostTalk('Загадано слово', `из ${letters} ${plural(letters, 'буквы', 'букв', 'букв')}`);
+    }
     await this.waitKey(2000);
     await this.hostSilent();
 
@@ -1337,6 +1326,14 @@ function decode866(bytes: Uint8Array): string {
 }
 
 /** Ё→Е, строчные → прописные (для CP866). */
+function plural(n: number, one: string, few: string, many: string): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
 function normBytes(bytes: Uint8Array): number[] {
   return [...bytes].map((b) => {
     if (b === 0xf0 || b === 0xf1) return 0x85;
@@ -1440,14 +1437,17 @@ export function parseQuestionsCsv(text: string): ChgkQuestion[] {
     if (handout.trim() === '1') continue;
     let a = rawAnswer.replace(/\[[^\]]*\]/g, '').replace(/\([^)]*\)/g, '').replace(/\u0301/g, '');
     a = a.trim().replace(/[.!]+$/, '').replace(/^"|"$/g, '').trim();
-    if (!/^[A-Za-zА-Яа-яЁё0-9]{3,16}$/.test(a)) continue;
+    a = a.replace(/\s+/g, ' ').replace(/\s*-\s*/g, '-');
+    if (!/^[A-Za-zА-Яа-яЁё0-9]+(?:[ -][A-Za-zА-Яа-яЁё0-9]+){0,3}$/.test(a)) continue;
+    if (a.length < 3 || a.length > 23) continue;
+    if ((a.match(/[A-Za-zА-Яа-яЁё]/g) ?? []).length < 3) continue;
     const q = cleanText(question).replace(/^\d+\.\s+/, '');
     if (q.length < 20 || q.length > 900) continue;
     if (/раздат/i.test(q)) continue;
     const nums = (difficulty.match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
     const taken = nums.length ? nums.reduce((s, x) => s + x, 0) / nums.length : 50;
     const enc = encodeCp866(normalizeAnswer(a));
-    if (enc.some((b) => b < 0x30)) continue;
+    if (enc.some((b) => b < 0x30 && b !== 0x20 && b !== 0x2d)) continue;
     out.push({ question: q, answer: normalizeAnswer(a), display: a, taken, tournament });
   }
   return out;
