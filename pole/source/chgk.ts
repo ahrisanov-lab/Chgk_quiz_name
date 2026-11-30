@@ -36,6 +36,7 @@ export interface ChgkDebug {
   sector: string;
   /** Текущий вопрос (дублируется обычным шрифтом под экраном). */
   question: string | null;
+  results?: string[];
   log: string[];
 }
 
@@ -698,17 +699,20 @@ class ChgkGame {
     this.help('ПРОБЕЛ — дальше');
     await this.updateScore('team', false);
     await this.updateScore('hall', false);
-    await this.hostTalk('Приветствуем вас', 'на игре!');
-    await this.waitKey(2500);
-    await this.hostSilent();
-    await this.hostTalk('Вы все равно', 'проиграете.');
-    await this.waitKey(2500);
-    await this.hostSilent();
-    await this.hostTalk('Время 20:01.', 'Минута!');
-    await this.waitKey(2000);
-    await this.hostSilent();
-    await this.hostTalk('Начинаем игру за', 'пиццу с одним сыром');
-    await this.waitKey(3000);
+    // Приветствие ведущего на весь экран, фразы по одной.
+    this.scene('greeting');
+    await this.hfEnter('talk');
+    await this.hfSay('Время 20 часов 01 минута.');
+    await this.hfSay('С вами ЧГК в пивняке!');
+    await this.hfSay('Вы, конечно же, попытаетесь выиграть пиццу с одним сыром и массаж...');
+    await this.hfSay('...но ничего не получится.');
+    this.hfMode = 'laugh';
+    this.hfStripes();
+    await this.hfSay('Ха-ха-ха!');
+    await this.hfLaugh(18, 'ХА-ХА-ХА!');
+    await this.waitKey(600);
+    this.hfExit();
+    this.scene('intro');
     await this.hostSilent();
     await this.hostTalk('Представляю', 'команду знатоков!');
 
@@ -937,12 +941,18 @@ class ChgkGame {
     await this.hostSilent();
     if (ok) {
       this.scene('correct');
-      await this.hostFullScreen('cry', ['Как жаль...', 'Я написал', 'плохой вопрос.']);
+      await this.hostReaction(true);
       this.team += 1;
       await this.updateScore('team', true);
+      if (this.team === 3 && this.hall === 0) {
+        this.boardText = '';
+        this.boardTitle = `СЧЁТ ${this.team}:${this.hall}`;
+        this.both((base) => this.drawBoard(base));
+        await this.freezeGag();
+      }
     } else {
       this.scene('wrong');
-      await this.hostFullScreen('laugh', ['Ха-ха. Неправильно.', 'Вы лохи.', 'Крутите дальше,', 'но вам это', 'не поможет.']);
+      await this.hostReaction(false);
       this.hall += 1;
       await this.updateScore('hall', true);
     }
@@ -966,75 +976,229 @@ class ChgkGame {
     this.blit(this.img.hostFull, 300, 350, 10 + dx, dy);
   }
 
-  /** Ведущий на весь экран: хохочет или рыдает. */
-  private async hostFullScreen(mode: 'laugh' | 'cry', lines: string[], big?: string) {
-    const s = this.s;
-    s.fillRect(0, 350, SCREEN_W, 0);
-    // Тёмный фон с полосками, как в DOS-заставках.
-    for (let y = 0; y < 350; y += 4) s.fillRect(o(0, y), 1, SCREEN_W, mode === 'laugh' ? 4 : 1);
-    s.fillRect(o(6, 0), 350, 308, 0);
-    this.drawHostFull(0, 0);
-    // Реплика справа.
-    const bx = 330;
-    const by = big ? 150 : 60;
-    const bh = lines.length * 18 + 16;
-    this.box(bx, by, 300, bh, 15, 0);
-    this.box(bx + 2, by + 2, 296, bh - 4, 15, 0);
-    lines.forEach((ln, i) => this.printC(ln, bx + 150, by + 9 + i * 18, 0, 14));
-    // Хвостик пузыря к ведущему.
-    for (let i = 0; i < 12; i += 1) s.fillRect(o(bx - 12 + i, by + 20 + i), 1, 12 - i, 15);
-    const shout = big ?? (mode === 'laugh' ? 'ХА-ХА!' : 'У-У-У...');
-    const shoutY = big ? 40 : by + bh + 30;
-    const sc = len866(shout) > 10 ? 2 : 3;
-    const shoutX = Math.round(480 - len866(shout) * 4 * sc);
-    this.log(`hostfull:${mode}:${lines.join(' ')}`);
+  // Полноэкранный ведущий: вход → реплики в пузыре по одной → смех/плач → выход.
+  private hfMode: 'talk' | 'laugh' | 'cry' = 'talk';
+  private hfTear = 0;
 
-    // Анимация: смех — тряска и открытый рот, плач — слёзы.
-    const mouthX = 10 + 178;
-    const mouthY = 216;
-    const tears = [
-      { x: 10 + 136, y: 158 },
-      { x: 10 + 203, y: 158 },
-    ];
-    const frames = 26;
-    for (let f = 0; f < frames; f += 1) {
-      if (mode === 'laugh') {
-        const dx = f % 2 === 0 ? -3 : 3;
-        const dy = f % 4 < 2 ? 0 : 3;
-        s.fillRect(o(6, 0), 350, 308, 0);
-        this.drawHostFull(dx, dy);
-        const open = 4 + ((f * 5) % 9);
-        this.mouth(mouthX + dx, mouthY + dy, 22, open);
-        s.fillRect(o(330, shoutY - 4), 50, 300, 0);
-        if (f % 2 === 0) this.printBig(shout, shoutX, shoutY, sc, f % 4 === 0 ? 14 : 12, 4);
-        await this.m.audio.sound(520 - (f % 6) * 40, 60);
-        await this.delay(70);
-      } else {
-        for (const t of tears) {
-          const len = Math.min(110, f * 6);
-          for (let k = 0; k < len; k += 2) {
-            const wob = Math.round(Math.sin((k + t.x) / 9) * 2);
-            s.fillRect(o(t.x + wob, t.y + k), 2, 3, (k + f) % 6 < 3 ? 11 : 9);
-          }
-          const dropY = t.y + ((f * 9) % 130);
-          this.disc(t.x + 1, dropY, 3, 11);
-          this.disc(t.x, dropY - 1, 1, 15);
+  private hfStripes() {
+    const s = this.s;
+    const col = this.hfMode === 'laugh' ? 4 : 1;
+    for (let y = 0; y < 350; y += 1) s.fillRect(o(314, y), 1, SCREEN_W - 314, y % 4 === 0 ? col : 0);
+  }
+
+  /** Перерисовка ведущего: сдвиг, рот (0 — закрыт), слёзы. */
+  private hfDraw(dx: number, dy: number, mouthOpen: number) {
+    const s = this.s;
+    s.fillRect(o(0, 0), 350, 314, 0);
+    for (let y = 0; y < 350; y += 4) s.fillRect(o(0, y), 1, 6, this.hfMode === 'laugh' ? 4 : 1);
+    this.drawHostFull(dx, dy);
+    const mx = 10 + 178 + dx;
+    const my = 216 + dy;
+    if (mouthOpen > 0) this.mouth(mx, my, this.hfMode === 'laugh' ? 22 : 14, mouthOpen);
+    if (this.hfMode === 'cry') {
+      this.line(mx - 22, my + 6, mx - 8, my, 0, 2);
+      this.line(mx + 8, my, mx + 22, my + 6, 0, 2);
+      const f = this.hfTear;
+      for (const tx of [10 + 136 + dx, 10 + 203 + dx]) {
+        const ty = 158 + dy;
+        const len = Math.min(120, f * 5);
+        for (let k = 0; k < len; k += 2) {
+          const wob = Math.round(Math.sin((k + tx) / 9) * 2);
+          s.fillRect(o(tx + wob, ty + k), 2, 3, (k + f) % 6 < 3 ? 11 : 9);
         }
-        // Уголки рта вниз.
-        this.line(mouthX - 22, mouthY + 6, mouthX - 8, mouthY, 0, 2);
-        this.line(mouthX + 8, mouthY, mouthX + 22, mouthY + 6, 0, 2);
-        s.fillRect(o(330, shoutY - 4), 50, 300, 0);
-        if (f % 3 !== 2) this.printBig(shout, shoutX, shoutY, sc, 11, 1);
-        await this.m.audio.sound(f % 2 ? 330 : 300, 110);
-        await this.delay(90);
+        const dropY = ty + ((f * 9) % 140);
+        this.disc(tx + 1, dropY, 3, 11);
+        this.disc(tx, dropY - 1, 1, 15);
       }
     }
+  }
+
+  private async hfEnter(mode: 'talk' | 'laugh' | 'cry') {
+    this.hfMode = mode;
+    this.hfTear = 0;
+    const s = this.s;
+    // Шторка: экран закрывается полосами сверху вниз.
+    for (let y = 0; y < 350; y += 14) {
+      s.fillRect(o(0, y), 14, SCREEN_W, 0);
+      if (y % 42 === 0) await this.m.audio.sound(200 + y, 8);
+      await this.delay(12);
+    }
+    this.hfStripes();
+    // Ведущий выезжает слева.
+    for (let x = -300; x <= 0; x += 30) {
+      this.s.fillRect(o(0, 0), 350, 314, 0);
+      this.blitClip(this.img.hostFull, 300, 350, 10 + x, 0);
+      await this.delay(16);
+    }
+    this.hfDraw(0, 0, 0);
+  }
+
+  /** Копия blit с обрезкой по левому краю. */
+  private blitClip(pix: Uint8Array, w: number, h: number, x: number, y: number) {
+    const b = this.buf;
+    const c0 = Math.max(0, -x);
+    for (let r = 0; r < h; r += 1) {
+      const dst = (y + r) * SCREEN_W + x + c0;
+      b.set(pix.subarray(r * w + c0, r * w + w), dst);
+    }
+  }
+
+  private bubbleRect(lines: number) {
+    const h = lines * 18 + 18;
+    return { x: 334, y: Math.max(20, 120 - h / 2), w: 292, h };
+  }
+
+  private drawBubble(r: { x: number; y: number; w: number; h: number }, scale: number) {
+    const s = this.s;
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    const w = Math.max(8, Math.round(r.w * scale));
+    const h = Math.max(6, Math.round(r.h * scale));
+    const x = Math.round(cx - w / 2);
+    const y = Math.round(cy - h / 2);
+    this.box(x + 3, y + 3, w, h, 0, 0); // тень
+    this.box(x, y, w, h, 15, 0);
+    this.box(x + 2, y + 2, w - 4, h - 4, 15, 0);
+    if (scale >= 1) for (let i = 0; i < 14; i += 1) s.fillRect(o(r.x - 14 + i, r.y + 22 + i), 1, 14 - i, 15);
+  }
+
+  /** Одна фраза: пузырь вырастает, текст печатается с «речью» ведущего. */
+  private async hfSay(text: string) {
+    const lines = wrap(noYo(text), 34);
+    const r = this.bubbleRect(lines.length);
+    const clear = () => this.hfStripes();
+    for (const sc of [0.2, 0.45, 0.7, 0.9, 1]) {
+      clear();
+      this.drawBubble(r, sc);
+      await this.delay(28);
+    }
+    this.log(`hostfull:${text}`);
+    let shown = 0;
+    const total = lines.reduce((n, l) => n + l.length, 0);
+    let skip = false;
+    while (shown < total) {
+      shown += skip ? total : 1;
+      let left = shown;
+      lines.forEach((ln, i) => {
+        const part = ln.slice(0, Math.max(0, Math.min(ln.length, left)));
+        left -= ln.length;
+        if (part) this.printC(part.padEnd(ln.length, ' '), r.x + r.w / 2, r.y + 10 + i * 18, 0, 14);
+      });
+      const ch = lines.join('')[shown - 1] ?? ' ';
+      const talking = ch !== ' ' && shown % 3 !== 0;
+      if (this.hfMode === 'cry') this.hfTear += 1;
+      this.hfDraw(0, 0, talking ? 3 + (shown % 3) : 0);
+      if (ch !== ' ' && shown % 2 === 0) await this.m.audio.sound(this.hfMode === 'cry' ? 260 + (shown % 4) * 15 : 420 + (shown % 5) * 40, 12);
+      if (!skip && (await this.waitKey(32))) skip = true;
+    }
+    this.hfDraw(0, 0, 0);
     this.drain();
-    await this.waitKey(mode === 'laugh' ? 3000 : 2500);
-    // Возврат к сцене.
+    await this.waitKey(1100 + total * 30);
+  }
+
+  private async hfLaugh(frames: number, shout: string) {
+    const sc = len866(shout) > 10 ? 2 : 3;
+    const sx = Math.round(480 - len866(shout) * 4 * sc);
+    const sy = 270;
+    for (let f = 0; f < frames; f += 1) {
+      const dx = f % 2 === 0 ? -3 : 3;
+      const dy = f % 4 < 2 ? 0 : 3;
+      this.hfDraw(dx, dy, 5 + ((f * 5) % 8));
+      this.s.fillRect(o(330, sy - 6), 54, 300, 0);
+      if (f % 2 === 0) this.printBig(shout, sx + (f % 4 === 0 ? -2 : 2), sy - (f % 4) , sc, f % 4 === 0 ? 14 : 12, 4);
+      await this.m.audio.sound(560 - (f % 6) * 45, 55);
+      await this.delay(60);
+    }
+    this.hfDraw(0, 0, 0);
+  }
+
+  private async hfCry(frames: number, shout: string) {
+    const sx = Math.round(480 - len866(shout) * 12);
+    const sy = 270;
+    for (let f = 0; f < frames; f += 1) {
+      this.hfTear += 1;
+      this.hfDraw(0, f % 6 === 0 ? 2 : 0, f % 3 === 0 ? 3 : 0);
+      this.s.fillRect(o(330, sy - 6), 54, 300, 0);
+      if (f % 3 !== 2) this.printBig(shout, sx, sy, 3, 11, 1);
+      await this.m.audio.sound(f % 2 ? 330 : 290, 110);
+      await this.delay(80);
+    }
+  }
+
+  private hfExit() {
     this.restore(0, 0, SCREEN_W, 350);
     this.drawArrow(this.arrowAngle);
     for (let i = 0; i < this.members.length; i += 1) this.drawCaption(i, 0, i === this.cur);
+    this.drain();
+  }
+
+  /** Реакция на ответ: смех при ошибке, плач при верном ответе. */
+  private async hostReaction(ok: boolean) {
+    if (ok) {
+      await this.hfEnter('cry');
+      await this.hfCry(8, 'У-У-У...');
+      await this.hfSay('Как жаль...');
+      await this.hfSay('Я написал плохой вопрос.');
+      await this.hfCry(10, 'У-У-У...');
+    } else {
+      await this.hfEnter('laugh');
+      await this.hfLaugh(10, 'ХА-ХА!');
+      await this.hfSay('Ха-ха. Неправильно.');
+      await this.hfSay('Вы лохи.');
+      await this.hfSay('Крутите дальше, но вам это не поможет.');
+      await this.hfLaugh(16, 'ХА-ХА!');
+    }
+    await this.waitKey(800);
+    this.hfExit();
+  }
+
+  /** 3:0 в пользу знатоков — «у нас всё зависло». */
+  private async glitch(ms: number) {
+    const b = this.buf;
+    const end = Date.now() + ms;
+    let n = 0;
+    while (Date.now() < end || n < 6) {
+      for (let k = 0; k < 6; k += 1) {
+        const y = this.random(330);
+        const h = 2 + this.random(18);
+        const dx = this.random(61) - 30;
+        for (let r = y; r < Math.min(350, y + h); r += 1) {
+          const row = r * SCREEN_W;
+          b.copyWithin(row + Math.max(0, dx), row + Math.max(0, -dx), row + SCREEN_W - Math.abs(dx));
+        }
+      }
+      if (n % 3 === 0) this.s.fillRect(o(this.random(560), this.random(330)), 4 + this.random(12), 20 + this.random(60), this.random(16));
+      await this.m.audio.sound(60 + this.random(80), 20);
+      await this.delay(40);
+      n += 1;
+    }
+  }
+
+  private async freezeGag() {
+    this.scene('freeze');
+    this.log('freeze');
+    await this.glitch(900);
+    this.s.fillRect(o(170, 150), 40, 300, 0);
+    this.box(172, 152, 296, 36, 1, 15);
+    this.printC('ПРОГРАММА НЕ ОТВЕЧАЕТ', 320, 163, 15, 14);
+    await this.m.audio.sound(1000, 400);
+    await this.waitKey(1500);
+    const lines: [string, string][] = [
+      ['У нас все зависло!', ''],
+      ['Сейчас, сейчас...', ''],
+      ['Ещё чуть-чуть...', ''],
+    ];
+    for (const [a, b2] of lines) {
+      await this.hostTalk(a, b2);
+      await this.waitKey(1600);
+      await this.hostSilent();
+      await this.glitch(500);
+    }
+    this.hfExit();
+    for (let i = 0; i < 4; i += 1) await this.m.audio.sound(400 + i * 200, 40);
+    await this.hostTalk('Ну вот,', 'начали!');
+    await this.waitKey(2000);
+    await this.hostSilent();
   }
 
   /** Открытый в хохоте рот. */
@@ -1082,7 +1246,9 @@ class ChgkGame {
     this.log(`final:${this.team}:${this.hall}`);
     if (!win) {
       this.scene('final-lose');
-      await this.hostFullScreen('laugh', [`Счёт ${this.team}:${this.hall}.`, 'Я же говорил!'], 'ПРИХОДИТЕ ЕЩЕ!');
+      await this.hfEnter('laugh');
+      await this.hfSay(`Счёт ${this.team}:${this.hall}. Я же говорил!`);
+      await this.hfLaugh(16, 'ХА-ХА!');
       this.s.fillRect(0, 350, SCREEN_W, 0);
       for (let y = 0; y < 350; y += 4) this.s.fillRect(o(0, y), 1, SCREEN_W, 4);
       this.drawHostFull(0, 0);
@@ -1121,6 +1287,53 @@ class ChgkGame {
     }
     this.drain();
     await this.waitKey(INFINITE);
+    await this.resultsTable();
+  }
+
+  // -------------------------------------------------------- results
+
+  private async resultsTable() {
+    this.scene('results');
+    const entry: ResultEntry = { t: this.teamName, a: this.team, b: this.hall, d: Date.now() };
+    const all = loadResults();
+    all.push(entry);
+    saveResults(all);
+    const sorted = sortResults(all);
+    const rank = sorted.indexOf(entry);
+    this.ctx.state.results = sorted.map((r) => `${r.t} ${r.a}:${r.b}`);
+    this.log(`results:${rank + 1}/${sorted.length}`);
+    const s = this.s;
+    s.fillRect(0, 350, SCREEN_W, 0);
+    this.buf.set(this.img.pub2, 0);
+    this.box(30, 8, 580, 334, 1, 15);
+    this.box(34, 12, 572, 326, 1, 15);
+    this.printC('ТАБЛИЦА РЕЗУЛЬТАТОВ', 320, 20, 14, 14, 0, 16);
+    const cols = { n: 52, t: 92, sc: 400, d: 470 };
+    const hy = 46;
+    s.print('#', o(cols.n, hy), 11, 8, 8);
+    s.print('КОМАНДА', o(cols.t, hy), 11, 8, 8);
+    s.print('СЧЕТ', o(cols.sc, hy), 11, 8, 8);
+    s.print('ДАТА', o(cols.d, hy), 11, 8, 8);
+    s.fillRect(o(44, hy + 11), 1, 552, 11);
+    const maxRows = 14;
+    let rows = sorted.slice(0, maxRows).map((r, i) => ({ r, i }));
+    if (rank >= maxRows) rows = [...rows.slice(0, maxRows - 1), { r: entry, i: rank }];
+    rows.forEach(({ r, i }, k) => {
+      const y = hy + 16 + k * 18;
+      const me = r === entry;
+      if (me) s.fillRect(o(44, y - 3), 17, 552, 14);
+      const col = me ? 0 : r.a > r.b ? 10 : 15;
+      const dt = new Date(r.d);
+      const dd = `${String(dt.getDate()).padStart(2, '0')}.${String(dt.getMonth() + 1).padStart(2, '0')}.${String(dt.getFullYear()).slice(2)} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+      s.print(String(i + 1), o(cols.n, y), col, 14, 8);
+      s.print(noYo(r.t).slice(0, 36), o(cols.t, y), col, 14, 8);
+      s.print(`${r.a}:${r.b}`, o(cols.sc + 4, y), col, 14, 8);
+      s.print(dd, o(cols.d, y), col, 8, 8);
+    });
+    this.printC(`Ваше место: ${rank + 1} из ${sorted.length}.  ПРОБЕЛ — новая игра`, 320, 326, 7, 8);
+    for (let i = 0; i < 5; i += 1) await this.m.audio.sound(700 + i * 90, 40);
+    this.drain();
+    await this.waitKey(INFINITE);
   }
 
   async run() {
@@ -1141,6 +1354,39 @@ class ChgkGame {
 }
 
 // -------------------------------------------------------------- helpers
+
+interface ResultEntry {
+  t: string;
+  a: number;
+  b: number;
+  d: number;
+}
+
+const RESULTS_KEY = 'chgk-pivnyak-results-v1';
+
+function loadResults(): ResultEntry[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(RESULTS_KEY);
+    const arr = raw ? (JSON.parse(raw) as ResultEntry[]) : [];
+    return Array.isArray(arr) ? arr.filter((r) => typeof r.a === 'number' && typeof r.b === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveResults(list: ResultEntry[]) {
+  try {
+    globalThis.localStorage?.setItem(RESULTS_KEY, JSON.stringify(list.slice(-500)));
+  } catch {
+    // хранилище недоступно — таблица только на эту игру
+  }
+}
+
+/** 6:0, 6:1 … 6:5, 5:6, 4:6 … 0:6; при равенстве — кто раньше. */
+export function sortResults(list: readonly ResultEntry[]): ResultEntry[] {
+  return [...list].sort((x, y) => y.a - x.a || x.b - y.b || x.d - y.d);
+}
+
 
 function fillTri(pix: Uint8Array, w: number, x0: number, y0: number, a: [number, number], b: [number, number], c: [number, number], color: number) {
   const minX = Math.floor(Math.min(a[0], b[0], c[0]));

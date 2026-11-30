@@ -45,8 +45,7 @@ app.innerHTML = `
       <div id="question-card" hidden><p class="qc-head"></p><p class="qc-text"></p></div>
 
       <div id="touch-controls" aria-label="Сенсорное управление">
-        <button id="btn-space" type="button" class="key key-space">ПРОБЕЛ&nbsp;·&nbsp;ДАЛЕЕ</button>
-        <button id="btn-enter" type="button" class="key key-enter">ВВОД</button>
+        <button id="btn-space" type="button" class="key key-space">ДАЛЕЕ</button>
       </div>
 
       <form id="entry-bar" autocomplete="off">
@@ -84,7 +83,6 @@ const soundToggleBtn = requireElement<HTMLButtonElement>('#sound-toggle');
 const fullscreenBtn = requireElement<HTMLButtonElement>('#fullscreen-btn');
 const gameStatus = requireElement<HTMLPreElement>('#game-status');
 const btnSpace = requireElement<HTMLButtonElement>('#btn-space');
-const btnEnter = requireElement<HTMLButtonElement>('#btn-enter');
 const entryBar = requireElement<HTMLFormElement>('#entry-bar');
 const entryInput = requireElement<HTMLInputElement>('#entry-input');
 
@@ -322,7 +320,6 @@ function bindHoldKey(button: HTMLButtonElement, key: string, autoRepeat = false)
 }
 
 bindHoldKey(btnSpace, ' ');
-bindHoldKey(btnEnter, 'Enter');
 
 // ------------------------------------------- mobile text entry (iOS Safari)
 
