@@ -78,6 +78,7 @@ const SECT_ANG = (Math.PI * 2) / N_SECT;
 const SECT0 = -SECT_ANG / 2;
 /** Игра до 6 очков, максимум 11 вопросов. */
 const WIN_SCORE = 6;
+const ANSWER_SECONDS = 20;
 const MAX_ROUNDS = 11;
 
 // Геометрия стола (экранные координаты).
@@ -802,19 +803,19 @@ class ChgkGame {
     s.fillRect(o(QX + 8, QY + QH - 44), 1, QW - 16, 9);
   }
 
-  private drawTimer(sec: number) {
+  private drawTimer(sec: number, total = 60, l1 = 'СЕКУНД НА РАЗМЫШЛЕНИЕ', l2 = 'ПРОБЕЛ — досрочный ответ') {
     const y = QY + QH - 40;
     const s = this.s;
     s.fillRect(o(QX + 8, y), 32, QW - 16, 1);
-    const color = sec > 20 ? 10 : sec > 10 ? 14 : 12;
+    const color = total < 60 ? (sec > 5 ? 14 : 12) : sec > 20 ? 10 : sec > 10 ? 14 : 12;
     this.printBig(String(sec).padStart(2, '0'), QX + 14, y + 2, 2, color, 0);
-    s.print('СЕКУНД НА РАЗМЫШЛЕНИЕ', o(QX + 56, y + 4), 11, 8, 8);
-    s.print('ПРОБЕЛ — досрочный ответ', o(QX + 56, y + 16), 7, 8, 8);
+    s.print(l1, o(QX + 56, y + 4), 11, 8, 8);
+    s.print(l2, o(QX + 56, y + 16), 7, 8, 8);
     const bw = 200;
     const bx = QX + QW - bw - 14;
     s.fillRect(o(bx - 1, y + 7), 14, bw + 2, 15);
     s.fillRect(o(bx, y + 8), 12, bw, 0);
-    s.fillRect(o(bx, y + 8), 12, Math.round((bw * sec) / 60), color);
+    s.fillRect(o(bx, y + 8), 12, Math.round((bw * sec) / total), color);
   }
 
   private closePanel() {
@@ -857,7 +858,7 @@ class ChgkGame {
     this.scene('answer');
     await this.hostSilent();
     await this.hostTalk(early ? 'Досрочный ответ!' : 'Время!', 'Ваш ответ?');
-    this.help('Наберите ответ на клавиатуре и нажмите ВВОД');
+    this.help('20 секунд: наберите ответ и нажмите ДАЛЕЕ (или ВВОД)');
 
     // Ввод ответа в строку табло — сколько букв, не видно.
     const input = this.m.input;
@@ -870,13 +871,33 @@ class ChgkGame {
       // сброс
     }
     const entry = input.beginTextEntry(maxLen, o(ex, CELL_Y + 1), 8, undefined, true);
-    await input.waitEnter(INFINITE);
+    // 20 секунд на набор ответа и ДАЛЕЕ/ВВОД, иначе — поражение.
+    this.scene('answer-timer');
+    let submitted = false;
+    for (let sec = ANSWER_SECONDS; sec > 0; sec -= 1) {
+      this.drawTimer(sec, ANSWER_SECONDS, 'СЕКУНД НА ОТВЕТ', 'затем ДАЛЕЕ или ВВОД');
+      if (sec <= 5) await this.m.audio.sound(1200, 30);
+      if (await input.waitEnter(sec <= 5 ? 970 : 1000)) {
+        submitted = true;
+        break;
+      }
+    }
     input.endTextEntry();
+    if (!submitted) {
+      this.drawTimer(0, ANSWER_SECONDS, 'ВРЕМЯ НА ОТВЕТ ВЫШЛО', 'Ответ не принят');
+      for (let i = 0; i < 3; i += 1) {
+        await this.m.audio.sound(300 - i * 60, 150);
+        await this.delay(80);
+      }
+    }
     const squash = (b: Uint8Array) => normBytes(b).filter((c) => c !== 0x20 && c !== 0x2d);
     const typed = squash(new Uint8Array(entry.bytes));
     const want = squash(this.answer);
-    const ok = typed.length === want.length && typed.every((b, i) => b === want[i]);
-    this.log(`answer:${decode866(new Uint8Array(entry.bytes))}=${ok}`);
+    const ok = submitted && typed.length === want.length && typed.every((b, i) => b === want[i]);
+    this.log(`answer:${decode866(new Uint8Array(entry.bytes))}=${ok}${submitted ? '' : ' (timeout)'}`);
+    if (!submitted) {
+      await this.hostTalk('Время вышло!', 'Ответа нет.');
+    }
     await this.hostSilent();
     // Показ правильного ответа.
     this.boardText = `ОТВЕТ: ${this.ctx.state.answer}`;

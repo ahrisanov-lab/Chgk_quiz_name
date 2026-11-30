@@ -15,7 +15,7 @@ const MIN_TEXT_BYTE = 0x30;
 /** Text-entry cell geometry: 8 px wide, 14 px tall, erased with grey 7 (dpr:744-755). */
 const CELL_WIDTH = 8;
 const CELL_HEIGHT = 14;
-const CELL_ERASE_COLOR = 7;
+const CELL_ERASE_COLOR = 15;
 const TEXT_COLOR = 0;
 
 type Waiter = () => void;

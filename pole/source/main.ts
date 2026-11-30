@@ -300,7 +300,10 @@ function bindHoldKey(button: HTMLButtonElement, key: string, autoRepeat = false)
   button.addEventListener('pointerdown', (event) => {
     event.preventDefault();
     unlockAudio();
-    currentRun?.input.handleKey(key);
+    // Во время ввода ответа кнопка «ДАЛЕЕ» подтверждает ответ, а не ставит пробел.
+    const k = key === ' ' && currentRun?.input.textEntry ? 'Enter' : key;
+    currentRun?.input.handleKey(k);
+    if (k === 'Enter') currentRun?.input.handleKeyUp('Enter');
     if (autoRepeat) {
       stopRepeat();
       const tick = (): void => {
