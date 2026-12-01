@@ -46,20 +46,19 @@ app.innerHTML = `
         <label for="entry-input" class="entry-label">Ответ:</label>
         <input id="entry-input" type="text" autocapitalize="characters" autocorrect="off"
           spellcheck="false" enterkeyhint="done" lang="ru" placeholder="Введите ответ" />
-        <button type="submit" class="key key-enter">ОК</button>
       </form>
-
-      <div id="question-card" hidden><p class="qc-head"></p><p class="qc-text"></p></div>
 
       <div id="touch-controls" aria-label="Сенсорное управление">
         <button id="btn-space" type="button" class="key key-space">ДАЛЕЕ</button>
       </div>
 
+      <div id="question-card" hidden><p class="qc-head"></p><p class="qc-text"></p></div>
+
+
 
       <div class="deck">
         <button id="restart-btn" type="button">Новая игра</button>
         <button id="sound-toggle" type="button">Звук: ВЫКЛ</button>
-        <button id="fullscreen-btn" type="button">На весь экран</button>
       </div>
 
       <p class="hint keys-hint">ПРОБЕЛ / клик / тап по экрану — начать, крутить волчок, дальше ·
@@ -78,10 +77,8 @@ function requireElement<T extends Element>(selector: string): T {
 }
 
 const canvas = requireElement<HTMLCanvasElement>('#screen');
-const playView = requireElement<HTMLElement>('#play-view');
 const restartBtn = requireElement<HTMLButtonElement>('#restart-btn');
 const soundToggleBtn = requireElement<HTMLButtonElement>('#sound-toggle');
-const fullscreenBtn = requireElement<HTMLButtonElement>('#fullscreen-btn');
 const gameStatus = requireElement<HTMLPreElement>('#game-status');
 const btnSpace = requireElement<HTMLButtonElement>('#btn-space');
 const entryBar = requireElement<HTMLFormElement>('#entry-bar');
@@ -202,14 +199,6 @@ function unlockAudio(): void {
   audioOutput.unlock().catch(() => {});
 }
 
-function toggleFullscreen(): void {
-  if (document.fullscreenElement) {
-    void document.exitFullscreen().catch(() => {});
-  } else {
-    void playView.requestFullscreen().catch(() => {});
-  }
-}
-
 document.addEventListener('keydown', (event) => {
   const run = currentRun;
   if (!run || isTypingTarget(event.target)) {
@@ -218,11 +207,6 @@ document.addEventListener('keydown', (event) => {
   if (event.ctrlKey && (event.code === 'KeyS' || event.key === 's' || event.key === 'S')) {
     event.preventDefault();
     setSoundEnabled(!soundEnabled);
-    return;
-  }
-  if (event.altKey && event.key === 'Enter') {
-    event.preventDefault();
-    toggleFullscreen();
     return;
   }
   if (event.key === 'Escape') {
@@ -273,12 +257,6 @@ soundToggleBtn.addEventListener('click', () => {
   setSoundEnabled(!soundEnabled);
 });
 
-fullscreenBtn.addEventListener('click', () => {
-  toggleFullscreen();
-});
-if (typeof document.documentElement.requestFullscreen !== 'function') {
-  fullscreenBtn.classList.add('is-hidden');
-}
 
 // --------------------------------------------------- touch controls (Safari)
 
@@ -348,6 +326,13 @@ let entryWasActive = false;
 
 const questionCard = requireElement<HTMLDivElement>('#question-card');
 let shownQuestion: string | null = null;
+// Кнопка: «ОТВЕТ», пока задан вопрос (минута и ввод ответа), иначе «ДАЛЕЕ».
+const ANSWER_SCENES = new Set(['thinking', 'answer', 'answer-timer']);
+window.setInterval(() => {
+  const label = ANSWER_SCENES.has(currentRun?.state.scene ?? '') ? 'ОТВЕТ' : 'ДАЛЕЕ';
+  if (btnSpace.textContent !== label) btnSpace.textContent = label;
+}, 100);
+
 window.setInterval(() => {
   const q = currentRun?.state.question ?? null;
   if (q === shownQuestion) return;
@@ -510,7 +495,7 @@ async function fetchBin(path: string): Promise<Uint8Array> {
 }
 
 async function loadAssets(): Promise<void> {
-  const [libJson, fntJson, csvText, pub1, pub2, host, vobla, hostFull] = await Promise.all([
+  const [libJson, fntJson, csvText, pub1, pub2, host, vobla, hostFull, hostFont] = await Promise.all([
     fetchJsonAsset<LibJson>(`${ASSETS}POLE2.LIB.json`),
     fetchJsonAsset<FntJson>(`${ASSETS}POLE.FNT.json`),
     fetchRetry(`${BASE}questions.csv`).then((r) => {
@@ -522,6 +507,7 @@ async function loadAssets(): Promise<void> {
     fetchBin(`${ASSETS}chgk/host.bin`),
     fetchBin(`${ASSETS}chgk/vobla.bin`),
     fetchBin(`${ASSETS}chgk/hostfull.bin`),
+    fetchBin(`${ASSETS}chgk/hostfont.bin`),
   ]);
   const [libSprites, fntAtlases] = await Promise.all([
     Promise.all(libJson.sprites.map((sprite) => fetchLibSprite(sprite.file))),
@@ -533,7 +519,7 @@ async function loadAssets(): Promise<void> {
     fntJson.planes.map((plane, i) => fontPlaneFromRgba(fntAtlases[i], plane.height)),
   );
   questions = parseQuestionsCsv(csvText);
-  images = { pub1, pub2, host, vobla, hostFull };
+  images = { pub1, pub2, host, vobla, hostFull, hostFont };
   void gameLoop();
 }
 
@@ -548,7 +534,6 @@ window.__chgk = {
 };
 
 updateSoundButton();
-void playView;
 loadAssets().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   gameStatus.textContent = `Ошибка загрузки ресурсов: ${message}`;

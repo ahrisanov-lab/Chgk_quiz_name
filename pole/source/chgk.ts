@@ -24,6 +24,7 @@ export interface ChgkImages {
   pub2: Uint8Array; // 640x336
   host: Uint8Array; // 152x153
   hostFull: Uint8Array; // 300x350
+  hostFont: Uint8Array; // Terminus Bold 10x18, CP866, 256 x 18 x uint16 LE
   vobla: Uint8Array; // 640x350
 }
 
@@ -53,12 +54,6 @@ export function createChgkDebug(): ChgkDebug {
 }
 
 // ------------------------------------------------------------------ constants
-
-const S = {
-  HAND: 29,
-  SPEECH_BUBBLE: 35,
-  SPEECH_BUBBLE2: 39,
-} as const;
 
 const CHARACTERS = [
   { id: 48, name: 'ИА-ИА' },
@@ -98,7 +93,10 @@ const CELL_Y = 31;
 // Ведущий.
 const HOST_X = 480;
 const HOST_Y = 172;
-const BUBBLE_OFS = 142 * SCREEN_W + 479;
+const BUB_X = 476;
+const BUB_Y = 129;
+const BUB_W = 164;
+const BUB_H = 43;
 
 // Окно вопроса.
 const QX = 4;
@@ -279,6 +277,37 @@ class ChgkGame {
     };
     if (shadow >= 0) put(3, 3, shadow);
     put(0, 0, color);
+  }
+
+  /**
+   * Шрифт реплик ведущего — Terminus Bold 10x18 (SIL OFL): чёткий и крупнее
+   * DOS-шрифта 8x14, читается на телефоне. span 9 = без пустой правой колонки.
+   * Если строка не помещается даже при span 9 — старый шрифт 8x14.
+   */
+  private printHost(text: string, cx: number, y: number, color: number, span: number) {
+    text = noYo(text);
+    const bytes = encodeCp866(text);
+    if (span < 9) {
+      this.s.print(text, o(Math.round(cx - (bytes.length * 8) / 2), y + 2), color, 14, 8);
+      return;
+    }
+    const f = this.img.hostFont;
+    const b = this.buf;
+    const x0 = Math.round(cx - (bytes.length * span) / 2);
+    bytes.forEach((ch, k) => {
+      for (let r = 0; r < 18; r += 1) {
+        const v = f[(ch * 18 + r) * 2] | (f[(ch * 18 + r) * 2 + 1] << 8);
+        if (!v) continue;
+        const row = (y + r) * SCREEN_W + x0 + k * span;
+        for (let x = 0; x < span; x += 1) if ((v >> (9 - x)) & 1) b[row + x] = color;
+      }
+    });
+  }
+
+  /** Ширина символа для реплики: 10, 9 или 8 (запасной мелкий шрифт). */
+  private hostSpan(lines: string[], maxW: number) {
+    const n = Math.max(1, ...lines.map((l) => len866(noYo(l))));
+    return n * 10 <= maxW ? 10 : n * 9 <= maxW ? 9 : 8;
   }
 
   private line(x1: number, y1: number, x2: number, y2: number, color: number, thick: number) {
@@ -491,7 +520,7 @@ class ChgkGame {
   }
 
   private async hostSilent() {
-    this.restore(479, 142, 161, 30);
+    this.restore(BUB_X, BUB_Y, BUB_W, BUB_H);
     await this.m.audio.speechSound();
     this.drawHost(false);
   }
@@ -505,12 +534,15 @@ class ChgkGame {
       await this.delay(this.random(2) * 120 + 80);
     }
     this.drawHost(true);
-    this.restore(479, 142, 161, 30);
-    this.s.drawSprite(S.SPEECH_BUBBLE, BUBBLE_OFS, 1);
+    this.restore(BUB_X, BUB_Y, BUB_W, BUB_H);
+    this.box(BUB_X, BUB_Y, BUB_W, BUB_H, 14, 0);
+    this.box(BUB_X + 2, BUB_Y + 2, BUB_W - 4, BUB_H - 4, 14, 6);
     line1 = noYo(line1);
     line2 = noYo(line2);
-    this.s.print(line1, 145 * SCREEN_W + 558 - (len866(line1) << 2), 0, 14, 8);
-    this.s.print(line2, 158 * SCREEN_W + 558 - (len866(line2) << 2), 0, 14, 8);
+    const span = this.hostSpan([line1, line2], BUB_W - 8);
+    const cx = BUB_X + BUB_W / 2;
+    this.printHost(line1, cx, BUB_Y + 4, 0, span);
+    this.printHost(line2, cx, BUB_Y + 21, 0, span);
     await this.m.audio.speechSound();
     this.drawHost(false);
     await this.delay(100);
@@ -858,7 +890,7 @@ class ChgkGame {
     this.scene('answer');
     await this.hostSilent();
     await this.hostTalk(early ? 'Досрочный ответ!' : 'Время!', 'Ваш ответ?');
-    this.help('20 секунд: наберите ответ и нажмите ДАЛЕЕ (или ВВОД)');
+    this.help('20 секунд: наберите ответ и нажмите ОТВЕТ (или ВВОД)');
 
     // Ввод ответа в строку табло — сколько букв, не видно.
     const input = this.m.input;
@@ -875,7 +907,7 @@ class ChgkGame {
     this.scene('answer-timer');
     let submitted = false;
     for (let sec = ANSWER_SECONDS; sec > 0; sec -= 1) {
-      this.drawTimer(sec, ANSWER_SECONDS, 'СЕКУНД НА ОТВЕТ', 'затем ДАЛЕЕ или ВВОД');
+      this.drawTimer(sec, ANSWER_SECONDS, 'СЕКУНД НА ОТВЕТ', 'затем ОТВЕТ или ВВОД');
       if (sec <= 5) await this.m.audio.sound(1200, 30);
       if (await input.waitEnter(sec <= 5 ? 970 : 1000)) {
         submitted = true;
@@ -1065,8 +1097,8 @@ class ChgkGame {
   }
 
   private bubbleRect(lines: number) {
-    const h = lines * 18 + 18;
-    return { x: 334, y: Math.max(20, 120 - h / 2), w: 292, h };
+    const h = lines * 22 + 20;
+    return { x: 330, y: Math.max(14, 120 - h / 2), w: 300, h };
   }
 
   private drawBubble(r: { x: number; y: number; w: number; h: number }, scale: number) {
@@ -1085,7 +1117,8 @@ class ChgkGame {
 
   /** Одна фраза: пузырь вырастает, текст печатается с «речью» ведущего. */
   private async hfSay(text: string) {
-    const lines = wrap(noYo(text), 34);
+    const lines = wrap(noYo(text), 28);
+    const span = this.hostSpan(lines, 284);
     const r = this.bubbleRect(lines.length);
     const clear = () => this.hfStripes();
     for (const sc of [0.2, 0.45, 0.7, 0.9, 1]) {
@@ -1103,7 +1136,7 @@ class ChgkGame {
       lines.forEach((ln, i) => {
         const part = ln.slice(0, Math.max(0, Math.min(ln.length, left)));
         left -= ln.length;
-        if (part) this.printC(part.padEnd(ln.length, ' '), r.x + r.w / 2, r.y + 10 + i * 18, 0, 14);
+        if (part) this.printHost(part.padEnd(ln.length, ' '), r.x + r.w / 2, r.y + 11 + i * 22, 0, span);
       });
       const ch = lines.join('')[shown - 1] ?? ' ';
       const talking = ch !== ' ' && shown % 3 !== 0;

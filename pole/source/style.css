@@ -616,13 +616,3 @@ td button {
   50% { box-shadow: 0 0 0 4px rgba(255, 213, 74, 0.55); }
 }
 #entry-input::placeholder { color: #666; text-transform: none; }
-
-#play-view:fullscreen {
-  background: #07090f;
-  overflow-y: auto;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-#play-view:fullscreen .crt-frame { width: 100%; max-width: calc((100vh - 140px) * 640 / 350); }
