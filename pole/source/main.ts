@@ -397,8 +397,23 @@ entryBar.addEventListener('submit', (event) => {
 
 // ------------------------------------------------------------ asset loading
 
+/** fetch с повторами: GitHub Pages иногда отвечает 502/503 на отдельные файлы. */
+async function fetchRetry(path: string, tries = 4): Promise<Response> {
+  let last: Response | null = null;
+  for (let i = 0; i < tries; i += 1) {
+    try {
+      last = await fetch(path, i > 0 ? { cache: 'reload' } : undefined);
+      if (last.ok || (last.status < 500 && last.status !== 429)) return last;
+    } catch (e) {
+      if (i === tries - 1) throw e;
+    }
+    await new Promise((r) => setTimeout(r, 400 * 2 ** i));
+  }
+  return last!;
+}
+
 async function fetchJsonAsset<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchRetry(path);
   if (!response.ok) {
     throw new Error(`Failed to load ${path}: ${response.status}`);
   }
@@ -413,7 +428,7 @@ async function fetchJsonAsset<T>(path: string): Promise<T> {
  * images are untagged sRGB and fully opaque, so both paths decode 1:1).
  */
 async function fetchWebpAsset(path: string): Promise<RgbaImage> {
-  const response = await fetch(path);
+  const response = await fetchRetry(path);
   if (!response.ok) {
     throw new Error(`Failed to load ${path}: ${response.status}`);
   }
@@ -463,7 +478,7 @@ async function fetchLibSprite(file: string): Promise<SpritePixels> {
 
 
 async function fetchBin(path: string): Promise<Uint8Array> {
-  const response = await fetch(path);
+  const response = await fetchRetry(path);
   if (!response.ok) {
     throw new Error(`Failed to load ${path}: ${response.status}`);
   }
@@ -474,7 +489,7 @@ async function loadAssets(): Promise<void> {
   const [libJson, fntJson, csvText, pub1, pub2, host, vobla, hostFull] = await Promise.all([
     fetchJsonAsset<LibJson>(`${ASSETS}POLE2.LIB.json`),
     fetchJsonAsset<FntJson>(`${ASSETS}POLE.FNT.json`),
-    fetch(`${BASE}questions.csv`).then((r) => {
+    fetchRetry(`${BASE}questions.csv`).then((r) => {
       if (!r.ok) throw new Error(`questions.csv: ${r.status}`);
       return r.text();
     }),
