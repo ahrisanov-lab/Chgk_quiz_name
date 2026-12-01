@@ -42,18 +42,19 @@ app.innerHTML = `
         <canvas id="screen" width="640" height="350" aria-label="Игровой экран"></canvas>
       </div>
 
+      <form id="entry-bar" autocomplete="off">
+        <label for="entry-input" class="entry-label">Ответ:</label>
+        <input id="entry-input" type="text" autocapitalize="characters" autocorrect="off"
+          spellcheck="false" enterkeyhint="done" lang="ru" placeholder="Введите ответ" />
+        <button type="submit" class="key key-enter">ОК</button>
+      </form>
+
       <div id="question-card" hidden><p class="qc-head"></p><p class="qc-text"></p></div>
 
       <div id="touch-controls" aria-label="Сенсорное управление">
         <button id="btn-space" type="button" class="key key-space">ДАЛЕЕ</button>
       </div>
 
-      <form id="entry-bar" autocomplete="off">
-        <label for="entry-input" class="entry-label">Ответ:</label>
-        <input id="entry-input" type="text" autocapitalize="characters" autocorrect="off"
-          spellcheck="false" enterkeyhint="done" lang="ru" placeholder="команда или ответ…" />
-        <button type="submit" class="key key-enter">ОК</button>
-      </form>
 
       <div class="deck">
         <button id="restart-btn" type="button">Новая игра</button>
@@ -205,7 +206,7 @@ function toggleFullscreen(): void {
   if (document.fullscreenElement) {
     void document.exitFullscreen().catch(() => {});
   } else {
-    void canvas.requestFullscreen().catch(() => {});
+    void playView.requestFullscreen().catch(() => {});
   }
 }
 
@@ -254,6 +255,16 @@ canvas.addEventListener('pointerup', () => {
   currentRun?.input.pointerUp();
 });
 
+// На телефоне тап по экрану во время ввода открывает клавиатуру.
+canvas.addEventListener('click', () => {
+  if (currentRun?.input.textEntry) focusEntry();
+});
+
+function focusEntry(): void {
+  entryInput.focus({ preventScroll: true });
+  entryBar.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
 restartBtn.addEventListener('click', () => {
   abortCurrentRun('manual-restart');
 });
@@ -301,7 +312,12 @@ function bindHoldKey(button: HTMLButtonElement, key: string, autoRepeat = false)
     event.preventDefault();
     unlockAudio();
     // Во время ввода ответа кнопка «ДАЛЕЕ» подтверждает ответ, а не ставит пробел.
-    const k = key === ' ' && currentRun?.input.textEntry ? 'Enter' : key;
+    const te = currentRun?.input.textEntry;
+    if (key === ' ' && te && te.bytes.length === 0) {
+      focusEntry();
+      return;
+    }
+    const k = key === ' ' && te ? 'Enter' : key;
     currentRun?.input.handleKey(k);
     if (k === 'Enter') currentRun?.input.handleKeyUp('Enter');
     if (autoRepeat) {
@@ -328,6 +344,7 @@ bindHoldKey(btnSpace, ' ');
 
 /** Mirrors what the game has actually accepted into its CP866 buffer. */
 let entryForwarded = '';
+let entryWasActive = false;
 
 const questionCard = requireElement<HTMLDivElement>('#question-card');
 let shownQuestion: string | null = null;
@@ -352,7 +369,14 @@ window.setInterval(() => {
       entryInput.value = '';
     }
     entryForwarded = '';
+    entryWasActive = false;
     return;
+  }
+  if (!entryWasActive) {
+    entryWasActive = true;
+    entryBar.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    // Android откроет клавиатуру сразу, iOS — по тапу на поле/экран/«ДАЛЕЕ».
+    entryInput.focus({ preventScroll: true });
   }
   entryInput.maxLength = entry.maxLen;
   if (document.activeElement !== entryInput) {
