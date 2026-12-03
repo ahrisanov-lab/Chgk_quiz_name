@@ -4,6 +4,7 @@
 
 Столбцы CSV:
 - турнир
+- уровень пакета (TrueDL, через « / », если зачетов несколько)
 - номер вопроса
 - вопрос
 - ответ
@@ -11,7 +12,7 @@
 - есть раздатка (1 или 0)
 
 Примеры запуска:
-  python3 gq_to_csv.py --latest-with-dl 100 -o gotquestions_100_packs.csv
+  python3 gq_to_csv.py --latest-with-dl 1000 -o gotquestions_1000_packs.csv
   python3 gq_to_csv.py --pack 7308 --pack 7307 -o questions.csv
   python3 gq_to_csv.py --file packs.txt -o questions.csv
 """
@@ -40,6 +41,15 @@ DEFAULT_HEADERS = {
 
 DECODER = json.JSONDecoder()
 
+# Раздатка, вшитая прямо в текст вопроса
+HANDOUT_TEXT_RE = re.compile(
+    r"(\[\s*раздаточный материал|раздаточный материал\s*:|раздатка\s*:|на раздаточном материале"
+    r"|на раздатке|мы раздали вам|розданн|перед вами на раздатке)",
+    re.I,
+)
+# Пометка ведущему о том, что раздатка будет в СЛЕДУЮЩЕМ вопросе (из текста убирается)
+NEXT_HANDOUT_NOTE_RE = re.compile(r"\[ведущему:[^\]]*(следующий вопрос|раздаточн)[^\]]*\]\s*", re.I)
+
 
 def clean_text(val: Any) -> str:
     if val is None:
@@ -61,13 +71,25 @@ def extract_rsc_stream(html: str) -> str:
 
 
 def parse_rsc_text_chunks(full_stream: str) -> Dict[str, str]:
+    # Текстовые блоки RSC не заканчиваются переводом строки, поэтому ID следующего
+    # блока может «прилипнуть» к концу предыдущего текста. Сначала берем точные
+    # совпадения, затем заполняем пропуски суффиксами склеенного ID.
     t_map: Dict[str, str] = {}
+    fallback: Dict[str, str] = {}
     for m in re.finditer(r"([0-9a-fA-F]+):T([0-9a-fA-F]+),", full_stream):
         cid = m.group(1)
         byte_len = int(m.group(2), 16)
         start_pos = m.end()
-        raw_bytes = full_stream[start_pos:].encode("utf-8")[:byte_len]
-        t_map["$" + cid] = raw_bytes.decode("utf-8", errors="ignore")
+        raw_bytes = full_stream[start_pos:start_pos + byte_len * 2].encode("utf-8")[:byte_len]
+        text = raw_bytes.decode("utf-8", errors="ignore")
+        prev = full_stream[m.start() - 1] if m.start() > 0 else "\n"
+        if prev in "\n\r\"," :
+            t_map["$" + cid] = text
+        else:
+            for k in range(len(cid)):
+                fallback.setdefault("$" + cid[k:], text)
+    for key, text in fallback.items():
+        t_map.setdefault(key, text)
     return t_map
 
 
@@ -166,6 +188,8 @@ def fetch_pack_data(pack_id: int, timeout: int = 20, retries: int = 4) -> Option
 
 def pack_to_rows(pack: Dict[str, Any]) -> List[Dict[str, Any]]:
     title = clean_text(pack.get("title", "")) or f"Пакет {pack.get('id', '')}"
+    dl_vals = [float(x) for x in (pack.get("truedls") or []) if x and float(x) > 0]
+    pack_dl = " / ".join(f"{v:.1f}" for v in dl_vals)
     rows: List[Dict[str, Any]] = []
     for tour in pack.get("tours", []):
         for q in tour.get("questions", []):
@@ -174,7 +198,11 @@ def pack_to_rows(pack: Dict[str, Any]) -> List[Dict[str, Any]]:
             r_text = clean_text(q.get("razdatkaText", ""))
             if not q_text and r_text:
                 q_text = r_text
+            q_text = NEXT_HANDOUT_NOTE_RE.sub("", q_text).strip()
             answer = clean_text(q.get("answer", ""))
+            # Служебный вопрос со страницы 404, который иногда попадает в выдачу сайта
+            if answer.strip(" .") == "404" and "Бернерс" in q_text:
+                continue
             if not answer:
                 # Если ответ случайно оказался внутри текста вопроса или в поле зачета
                 m_ans = re.search(r"\n\s*Ответ[:\s]+([^\n]+)", q_text, re.I)
@@ -190,10 +218,13 @@ def pack_to_rows(pack: Dict[str, Any]) -> List[Dict[str, Any]]:
                 clean_text(q.get(k, ""))
                 for k in ("razdatkaText", "razdatkaPic", "razdatkaPicGeneric", "audio")
             ) else 0
+            if HANDOUT_TEXT_RE.search(q_text):
+                has_handout = 1
 
             rows.append(
                 {
                     "турнир": title,
+                    "уровень пакета": pack_dl,
                     "номер вопроса": q_num,
                     "вопрос": q_text,
                     "ответ": answer,
@@ -269,7 +300,7 @@ def main() -> None:
             else:
                 print(f"[{i}/{len(pack_ids)}] Не удалось загрузить пакет {pid}", file=sys.stderr)
 
-    fieldnames = ["турнир", "номер вопроса", "вопрос", "ответ", "сложность", "есть раздатка"]
+    fieldnames = ["турнир", "уровень пакета", "номер вопроса", "вопрос", "ответ", "сложность", "есть раздатка"]
     total_rows = 0
     with open(args.output, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
