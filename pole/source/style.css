@@ -616,3 +616,6 @@ td button {
   50% { box-shadow: 0 0 0 4px rgba(255, 213, 74, 0.55); }
 }
 #entry-input::placeholder { color: #666; text-transform: none; }
+
+#touch-controls .key[hidden] { display: none !important; }
+.key-league { color: var(--ega-yellow); min-height: 56px; }

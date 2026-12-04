@@ -26,6 +26,7 @@ export interface ChgkImages {
   hostFull: Uint8Array; // 300x350
   hostFont: Uint8Array; // Terminus Bold 10x18, CP866, 256 x 18 x uint16 LE
   vobla: Uint8Array; // 640x350
+  pub3: Uint8Array; // 640x350, экран выбора лиги
 }
 
 export interface ChgkDebug {
@@ -38,6 +39,10 @@ export interface ChgkDebug {
   /** Текущий вопрос (дублируется обычным шрифтом под экраном). */
   question: string | null;
   results?: string[];
+  /** Экран выбора лиги: подсвеченная кнопка и выбор (0 — претенденты, 1 — фавориты). */
+  hover: number;
+  pick: number | null;
+  league?: 'easy' | 'hard';
   log: string[];
 }
 
@@ -50,7 +55,7 @@ export interface ChgkContext {
 }
 
 export function createChgkDebug(): ChgkDebug {
-  return { scene: 'splash', stage: 0, answer: '', team: 0, hall: 0, sector: '', question: null, log: [] };
+  return { scene: 'splash', stage: 0, answer: '', team: 0, hall: 0, sector: '', question: null, hover: 0, pick: null, log: [] };
 }
 
 // ------------------------------------------------------------------ constants
@@ -75,6 +80,12 @@ const SECT0 = -SECT_ANG / 2;
 const WIN_SCORE = 6;
 const ANSWER_SECONDS = 20;
 const MAX_ROUNDS = 11;
+
+/** Кнопки выбора лиги (экранные координаты) — общие с main.ts для тапов. */
+export const LEAGUE_BUTTONS = [
+  { x: 36, y: 214, w: 270, h: 88 },
+  { x: 334, y: 214, w: 270, h: 88 },
+];
 
 // Геометрия стола (экранные координаты).
 const TCX = 240;
@@ -166,6 +177,7 @@ class ChgkGame {
   private stage = 0;
   private arrowAngle = 0;
   private answer: Uint8Array = new Uint8Array(0);
+  private league: 'easy' | 'hard' = 'hard';
 
   constructor(ctx: ChgkContext) {
     this.ctx = ctx;
@@ -710,6 +722,59 @@ class ChgkGame {
     }
   }
 
+  // ------------------------------------------------------ league choice
+
+  private drawLeagueButtons(hover: number) {
+    const labels = [
+      ['ПРЕТЕНДЕНТОВ', 'вопросы попроще'],
+      ['ФАВОРИТОВ', 'вопросы посложнее'],
+    ];
+    LEAGUE_BUTTONS.forEach((r, i) => {
+      const on = i === hover;
+      const cx = r.x + r.w / 2;
+      this.box(r.x + 4, r.y + 4, r.w, r.h, 0, 0);
+      this.box(r.x, r.y, r.w, r.h, on ? 14 : 1, 15);
+      this.box(r.x + 3, r.y + 3, r.w - 6, r.h - 6, on ? 14 : 1, on ? 6 : 9);
+      this.printHost('ЛИГА', cx, r.y + 9, on ? 0 : 15, 10);
+      const t = labels[i][0];
+      this.printBig(t, Math.round(cx - len866(t) * 8), r.y + 30, 2, on ? 4 : 14, on ? -1 : 0);
+      this.printC(labels[i][1], cx, r.y + 66, on ? 0 : 11, 14);
+    });
+  }
+
+  /** Экран пивняка с выбором лиги: 1/2, стрелки + ВВОД, клик или тап по кнопке. */
+  private async chooseLeague() {
+    this.scene('league');
+    const st = this.ctx.state;
+    st.pick = null;
+    st.hover = 0;
+    const s = this.s;
+    s.fillRect(0, 350, SCREEN_W, 0);
+    this.buf.set(this.img.pub3, 0);
+    const title = 'ВЫБЕРИТЕ ЛИГУ';
+    this.printBig(title, 320 - len866(title) * 12, 40, 3, 14, 0);
+    s.fillRect(o(0, 336), 14, SCREEN_W, 0);
+    this.printC('1 или 2, стрелки и ВВОД, клик или тап по кнопке', 320, 339, 7, 8);
+    let hover = -1;
+    this.drain();
+    for (;;) {
+      if (st.hover !== hover) {
+        hover = st.hover;
+        this.drawLeagueButtons(hover);
+        await this.m.audio.sound(600, 15);
+      }
+      if (st.pick !== null) break;
+      await this.delay(40);
+    }
+    this.league = st.pick === 0 ? 'easy' : 'hard';
+    st.league = this.league;
+    this.drawLeagueButtons(st.pick);
+    this.log(`league:${this.league}`);
+    for (let i = 0; i < 3; i += 1) await this.m.audio.sound(700 + i * 120, 50);
+    await this.delay(500);
+    this.drain();
+  }
+
   // -------------------------------------------------------- team intro
 
   private async intro() {
@@ -744,6 +809,8 @@ class ChgkGame {
     await this.hfSay('Ха-ха-ха!');
     await this.hfLaugh(18, 'ХА-ХА-ХА!');
     await this.waitKey(600);
+    this.hfExit();
+    await this.chooseLeague();
     this.hfExit();
     this.scene('intro');
     await this.hostSilent();
@@ -981,6 +1048,13 @@ class ChgkGame {
 
     const ok = await this.askQuestion(q, `СЕКТОР ${k + 1}`);
     await this.hostSilent();
+    // Шестое очко — сразу финальный экран, без реакции ведущего.
+    if ((ok ? this.team : this.hall) + 1 >= WIN_SCORE) {
+      if (ok) this.team += 1;
+      else this.hall += 1;
+      this.played[k] = true;
+      return;
+    }
     if (ok) {
       this.scene('correct');
       await this.hostReaction(true);
@@ -1177,6 +1251,19 @@ class ChgkGame {
 
   /** Реакция на ответ: смех при ошибке, плач при верном ответе. */
   private async hostReaction(ok: boolean) {
+    if (this.league === 'easy') {
+      if (ok) {
+        await this.hfEnter('talk');
+        await this.hfSay('Ура! Молодцы! Так держать!');
+      } else {
+        await this.hfEnter('cry');
+        await this.hfCry(6, 'ЭХ...');
+        await this.hfSay('Грустно... Не расстраивайтесь!');
+      }
+      await this.waitKey(800);
+      this.hfExit();
+      return;
+    }
     if (ok) {
       await this.hfEnter('cry');
       await this.hfCry(8, 'У-У-У...');
@@ -1282,12 +1369,11 @@ class ChgkGame {
 
   private async finale() {
     this.scene('final');
-    await this.hostTalk('Игра окончена!', `Счёт ${this.team}:${this.hall}`);
-    await this.waitKey(2500);
-    await this.hostSilent();
     const win = this.team > this.hall;
     this.log(`final:${this.team}:${this.hall}`);
-    if (!win) {
+    if (this.league === 'easy') {
+      await this.finaleEasy(win);
+    } else if (!win) {
       this.scene('final-lose');
       await this.hfEnter('laugh');
       await this.hfSay(`Счёт ${this.team}:${this.hall}. Я же говорил!`);
@@ -1333,15 +1419,80 @@ class ChgkGame {
     await this.resultsTable();
   }
 
+  /** Деревянная медаль: дерево с годичными кольцами, лента, надпись. */
+  private drawMedal(cx: number, cy: number, r: number) {
+    this.line(cx - 34, cy - r - 46, cx - 10, cy - r + 6, 1, 16);
+    this.line(cx + 34, cy - r - 46, cx + 10, cy - r + 6, 12, 16);
+    this.line(cx - 34, cy - r - 46, cx - 10, cy - r + 6, 9, 4);
+    this.line(cx + 34, cy - r - 46, cx + 10, cy - r + 6, 15, 4);
+    this.disc(cx + 3, cy + 3, r, 0);
+    this.disc(cx, cy, r, 0);
+    this.disc(cx, cy, r - 2, 4);
+    const b = this.buf;
+    for (let y = -r + 3; y <= r - 3; y += 1) {
+      for (let x = -r + 3; x <= r - 3; x += 1) {
+        const d = Math.sqrt(x * x + y * y);
+        if (d > r - 3) continue;
+        const ring = Math.sin(Math.sqrt((x + 9) * (x + 9) * 0.6 + (y - 5) * (y - 5) * 1.8) / 2.2 + Math.sin(y / 5) * 0.6);
+        let c = ring > 0.55 ? 6 : ring < -0.8 ? 8 : 4;
+        if (d > r - 9) c = (x + y) & 1 ? 6 : 4;
+        b[(cy + y) * SCREEN_W + cx + x] = c;
+      }
+    }
+    this.disc(cx, cy, r - 15, 6);
+    this.disc(cx, cy, r - 17, 4);
+    this.printOutlined('ЧГК', cx - 12, cy - 20, 14, 8);
+    const sc = `${this.team}:${this.hall}`;
+    this.printBig(sc, cx - len866(sc) * 8, cy - 9, 2, 14, 0);
+  }
+
+  /** Финал Лиги претендентов: медаль и приглашение в фавориты или «попробуйте ещё». */
+  private async finaleEasy(win: boolean) {
+    const s = this.s;
+    if (win) {
+      this.scene('final-win');
+      await this.hfEnter('talk');
+      await this.hfSay('Поздравляю! Вы выиграли деревянную медаль!');
+      await this.hfSay('А теперь попробуйте Лигу фаворитов!');
+    } else {
+      this.scene('final-lose');
+      await this.hfEnter('cry');
+      await this.hfCry(6, 'ЭХ...');
+      await this.hfSay('Не расстраивайтесь, попробуйте ещё!');
+    }
+    s.fillRect(0, 350, SCREEN_W, 0);
+    for (let y = 0; y < 350; y += 4) s.fillRect(o(0, y), 1, SCREEN_W, 1);
+    this.drawHostFull(0, 0);
+    if (win) {
+      this.mouth(10 + 178, 216, 14, 7);
+      this.printBig('ДЕРЕВЯННАЯ', 480 - 120, 8, 3, 14, 4);
+      this.printBig('МЕДАЛЬ', 480 - 72, 52, 3, 14, 4);
+      this.drawMedal(480, 184, 46);
+      this.box(334, 240, 292, 26, 0, 7);
+      this.printC(`${this.teamName}  ${this.team} : ${this.hall}  ВЕДУЩИЙ`.slice(0, 34), 480, 246, 15, 14);
+      this.printHost('Попробуйте теперь', 480, 274, 15, 10);
+      this.printHost('ЛИГУ ФАВОРИТОВ!', 480, 294, 14, 10);
+    } else {
+      this.printHost('Не расстраивайтесь!', 480, 40, 15, 10);
+      this.printBig('ПОПРОБУЙТЕ', 480 - 120, 80, 3, 14, 1);
+      this.printBig('ЕЩЕ!', 480 - 48, 130, 3, 14, 1);
+      this.box(334, 210, 292, 40, 0, 7);
+      this.printC(`${this.teamName}  ${this.team} : ${this.hall}  ВЕДУЩИЙ`.slice(0, 34), 480, 223, 15, 14);
+    }
+    this.printC('ПРОБЕЛ — новая игра', 480, 324, 7, 8);
+    for (let i = 0; i < 8; i += 1) await this.m.audio.sound(win ? 500 + i * 80 : 400 - i * 25, 60);
+  }
+
   // -------------------------------------------------------- results
 
   private async resultsTable() {
     this.scene('results');
-    const entry: ResultEntry = { t: this.teamName, a: this.team, b: this.hall, d: Date.now() };
+    const lg = this.league === 'easy' ? 'e' : 'h';
+    const entry: ResultEntry = { t: this.teamName, a: this.team, b: this.hall, d: Date.now(), l: lg };
     const all = loadResults();
     all.push(entry);
     saveResults(all);
-    const sorted = sortResults(all);
+    const sorted = sortResults(all.filter((r) => (r.l ?? 'h') === lg));
     const rank = sorted.indexOf(entry);
     this.ctx.state.results = sorted.map((r) => `${r.t} ${r.a}:${r.b}`);
     this.log(`results:${rank + 1}/${sorted.length}`);
@@ -1350,7 +1501,7 @@ class ChgkGame {
     this.buf.set(this.img.pub2, 0);
     this.box(30, 8, 580, 334, 1, 15);
     this.box(34, 12, 572, 326, 1, 15);
-    this.printC('ТАБЛИЦА РЕЗУЛЬТАТОВ', 320, 20, 14, 14, 0, 16);
+    this.printC(lg === 'e' ? 'РЕЗУЛЬТАТЫ · ЛИГА ПРЕТЕНДЕНТОВ' : 'РЕЗУЛЬТАТЫ · ЛИГА ФАВОРИТОВ', 320, 20, 14, 14, 0, 16);
     const cols = { n: 52, t: 92, sc: 400, d: 470 };
     const hy = 46;
     s.print('#', o(cols.n, hy), 11, 8, 8);
@@ -1383,7 +1534,8 @@ class ChgkGame {
     await this.splash();
     await this.intro();
     // Каждому из 12 секторов — свой вопрос.
-    const qs = pickQuestions(this.ctx.questions, N_SECT, (n) => this.random(n));
+    const byLeague = this.ctx.questions.filter((q) => (this.league === 'easy' ? q.taken > 50 : q.taken <= 50));
+    const qs = pickQuestions(byLeague.length >= N_SECT ? byLeague : this.ctx.questions, N_SECT, (n) => this.random(n));
     this.played = new Array(N_SECT).fill(false);
     this.both((base) => this.drawTable(base));
     this.drawArrow(this.arrowAngle);
@@ -1403,6 +1555,8 @@ interface ResultEntry {
   a: number;
   b: number;
   d: number;
+  /** Лига: e — претенденты, h (или нет поля) — фавориты. */
+  l?: 'e' | 'h';
 }
 
 const RESULTS_KEY = 'chgk-pivnyak-results-v1';

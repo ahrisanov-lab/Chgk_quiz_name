@@ -9,7 +9,7 @@ import { CanvasPresenter, Screen } from './engine/screen';
 import { RealClock } from './engine/timing';
 import type { Machine } from './engine/types';
 import { fontPlaneFromRgba, rgbaToIndexed, type RgbaImage } from './assets/spriteImage';
-import { createChgkDebug, parseQuestionsCsv, runChgk, type ChgkDebug, type ChgkImages, type ChgkQuestion } from './game/chgk';
+import { LEAGUE_BUTTONS, createChgkDebug, parseQuestionsCsv, runChgk, type ChgkDebug, type ChgkImages, type ChgkQuestion } from './game/chgk';
 import { defaultRenderSpec } from './spec';
 
 const BASE = import.meta.env.BASE_URL;
@@ -22,6 +22,7 @@ declare global {
       ready: () => boolean;
       questions: () => number;
       key: (k: string) => void;
+      pick: (n: number) => void;
     };
   }
 }
@@ -50,6 +51,8 @@ app.innerHTML = `
 
       <div id="touch-controls" aria-label="Сенсорное управление">
         <button id="btn-space" type="button" class="key key-space">ДАЛЕЕ</button>
+        <button id="btn-league-0" type="button" class="key key-league" hidden>ЛИГА ПРЕТЕНДЕНТОВ</button>
+        <button id="btn-league-1" type="button" class="key key-league" hidden>ЛИГА ФАВОРИТОВ</button>
       </div>
 
       <div id="question-card" hidden><p class="qc-head"></p><p class="qc-text"></p></div>
@@ -81,6 +84,7 @@ const restartBtn = requireElement<HTMLButtonElement>('#restart-btn');
 const soundToggleBtn = requireElement<HTMLButtonElement>('#sound-toggle');
 const gameStatus = requireElement<HTMLPreElement>('#game-status');
 const btnSpace = requireElement<HTMLButtonElement>('#btn-space');
+const btnLeague = [requireElement<HTMLButtonElement>('#btn-league-0'), requireElement<HTMLButtonElement>('#btn-league-1')];
 const entryBar = requireElement<HTMLFormElement>('#entry-bar');
 const entryInput = requireElement<HTMLInputElement>('#entry-input');
 
@@ -213,6 +217,19 @@ document.addEventListener('keydown', (event) => {
     run.input.onEscape?.();
     return;
   }
+  if (run.state.scene === 'league' && run.state.pick === null) {
+    const st = run.state;
+    if (event.key === '1' || event.key === '2') st.pick = Number(event.key) - 1;
+    else if (event.key.startsWith('Arrow')) {
+      event.preventDefault();
+      st.hover = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? 0 : event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : st.hover;
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      st.pick = st.hover;
+    }
+    unlockAudio();
+    return;
+  }
   if (event.key === 'Tab') {
     event.preventDefault();
     run.input.onBossKey?.();
@@ -229,9 +246,33 @@ document.addEventListener('keyup', (event) => {
   currentRun?.input.handleKeyUp(event.key);
 });
 
+/** Кнопка выбора лиги под точкой экрана (или -1). */
+function leagueAt(event: PointerEvent): number {
+  const r = canvas.getBoundingClientRect();
+  const x = ((event.clientX - r.left) / r.width) * canvas.width;
+  const y = ((event.clientY - r.top) / r.height) * canvas.height;
+  return LEAGUE_BUTTONS.findIndex((b) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
+}
+
+canvas.addEventListener('pointermove', (event) => {
+  const st = currentRun?.state;
+  if (st?.scene !== 'league' || st.pick !== null) return;
+  const i = leagueAt(event);
+  if (i >= 0) st.hover = i;
+});
+
 canvas.addEventListener('pointerdown', (event) => {
   event.preventDefault();
   unlockAudio();
+  const st = currentRun?.state;
+  if (st?.scene === 'league') {
+    const i = leagueAt(event);
+    if (i >= 0 && st.pick === null) {
+      st.hover = i;
+      st.pick = i;
+    }
+    return;
+  }
   currentRun?.input.pointerDown();
 });
 
@@ -317,6 +358,17 @@ function bindHoldKey(button: HTMLButtonElement, key: string, autoRepeat = false)
 }
 
 bindHoldKey(btnSpace, ' ');
+btnLeague.forEach((b, i) => {
+  b.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    unlockAudio();
+    const st = currentRun?.state;
+    if (st?.scene === 'league' && st.pick === null) {
+      st.hover = i;
+      st.pick = i;
+    }
+  });
+});
 
 // ------------------------------------------- mobile text entry (iOS Safari)
 
@@ -331,6 +383,11 @@ const ANSWER_SCENES = new Set(['thinking', 'answer', 'answer-timer']);
 window.setInterval(() => {
   const label = ANSWER_SCENES.has(currentRun?.state.scene ?? '') ? 'ОТВЕТ' : 'ДАЛЕЕ';
   if (btnSpace.textContent !== label) btnSpace.textContent = label;
+  const choosing = currentRun?.state.scene === 'league' && currentRun.state.pick === null;
+  if (btnSpace.hidden !== choosing) btnSpace.hidden = choosing;
+  btnLeague.forEach((b) => {
+    if (b.hidden !== !choosing) b.hidden = !choosing;
+  });
 }, 100);
 
 window.setInterval(() => {
@@ -495,7 +552,7 @@ async function fetchBin(path: string): Promise<Uint8Array> {
 }
 
 async function loadAssets(): Promise<void> {
-  const [libJson, fntJson, csvText, pub1, pub2, host, vobla, hostFull, hostFont] = await Promise.all([
+  const [libJson, fntJson, csvText, pub1, pub2, host, vobla, hostFull, hostFont, pub3] = await Promise.all([
     fetchJsonAsset<LibJson>(`${ASSETS}POLE2.LIB.json`),
     fetchJsonAsset<FntJson>(`${ASSETS}POLE.FNT.json`),
     fetchRetry(`${BASE}questions.csv`).then((r) => {
@@ -508,6 +565,7 @@ async function loadAssets(): Promise<void> {
     fetchBin(`${ASSETS}chgk/vobla.bin`),
     fetchBin(`${ASSETS}chgk/hostfull.bin`),
     fetchBin(`${ASSETS}chgk/hostfont.bin`),
+    fetchBin(`${ASSETS}chgk/pub3.bin`),
   ]);
   const [libSprites, fntAtlases] = await Promise.all([
     Promise.all(libJson.sprites.map((sprite) => fetchLibSprite(sprite.file))),
@@ -519,7 +577,7 @@ async function loadAssets(): Promise<void> {
     fntJson.planes.map((plane, i) => fontPlaneFromRgba(fntAtlases[i], plane.height)),
   );
   questions = parseQuestionsCsv(csvText);
-  images = { pub1, pub2, host, vobla, hostFull, hostFont };
+  images = { pub1, pub2, host, vobla, hostFull, hostFont, pub3 };
   void gameLoop();
 }
 
@@ -530,6 +588,13 @@ window.__chgk = {
   key: (k: string) => {
     currentRun?.input.handleKey(k);
     currentRun?.input.handleKeyUp(k);
+  },
+  pick: (n: number) => {
+    const st = currentRun?.state;
+    if (st?.scene === 'league') {
+      st.hover = n;
+      st.pick = n;
+    }
   },
 };
 
