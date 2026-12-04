@@ -747,24 +747,13 @@ class ChgkGame {
     this.hfExit();
     this.scene('intro');
     await this.hostSilent();
-    await this.hostTalk('Представляю', 'команду знатоков!');
-
-    // Игроки выходят из-под стола: сначала рисуем их, потом поверх — стол.
+    // Знатоки сразу за столом, без представления — сразу ввод названия.
     for (let i = 0; i < 6; i += 1) {
       this.both((base) => this.drawMember(i, base, false));
-      this.both((base) => this.drawTable(base));
-      this.drawArrow(this.arrowAngle);
-      const r = this.captionRect(i);
-      for (let b = 3; b >= 0; b -= 1) {
-        this.box(r.x, r.y, r.w, r.h, b & 1 ? 4 : 7, 0);
-        this.printC(this.members[i].name, r.x + r.w / 2, r.y + 2, b & 1 ? 14 : 0, 8);
-        await this.m.audio.sound(b * 10 + 100, 20);
-        await this.delay(100);
-      }
       this.both((base) => this.drawCaption(i, base, false));
-      await this.m.audio.sound(50, 60);
-      await this.delay(250);
     }
+    this.both((base) => this.drawTable(base));
+    this.drawArrow(this.arrowAngle);
     await this.hostSilent();
     await this.hostTalk('Как называется', 'ваша команда?');
     this.help('Наберите название команды и нажмите ВВОД (пусто — ЗНАТОКИ)');
