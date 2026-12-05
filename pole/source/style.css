@@ -619,3 +619,12 @@ td button {
 
 #touch-controls .key[hidden] { display: none !important; }
 .key-league { color: var(--ega-yellow); min-height: 56px; }
+
+/* На телефоне место под поле ввода зарезервировано всегда: раскладка не прыгает,
+   когда поле появляется или прячется. */
+@media (pointer: coarse) {
+  #entry-bar { display: flex; visibility: hidden; }
+  #entry-bar.active { visibility: visible; }
+}
+body.touch #entry-bar { display: flex; visibility: hidden; }
+body.touch #entry-bar.active { visibility: visible; }

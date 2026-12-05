@@ -981,8 +981,9 @@ class ChgkGame {
     const squash = (b: Uint8Array) => normBytes(b).filter((c) => c !== 0x20 && c !== 0x2d);
     const typed = squash(new Uint8Array(entry.bytes));
     const want = squash(this.answer);
-    const ok = submitted && typed.length === want.length && typed.every((b, i) => b === want[i]);
-    this.log(`answer:${decode866(new Uint8Array(entry.bytes))}=${ok}${submitted ? '' : ' (timeout)'}`);
+    const dist = editDistance(typed, want);
+    const ok = submitted && typed.length > 0 && dist <= allowedTypos(want.length);
+    this.log(`answer:${decode866(new Uint8Array(entry.bytes))}=${ok}${ok && dist > 0 ? ` (typos ${dist})` : ''}${submitted ? '' : ' (timeout)'}`);
     if (!submitted) {
       await this.hostTalk('Время вышло!', 'Ответа нет.');
     }
@@ -1646,6 +1647,29 @@ function normBytes(bytes: Uint8Array): number[] {
     if (b >= 0x61 && b <= 0x7a) return b - 0x20;
     return b;
   });
+}
+
+/**
+ * Сколько опечаток прощается: до 4 букв — ни одной, 5–7 — одна,
+ * 8–12 — две, длиннее — три.
+ */
+export function allowedTypos(len: number): number {
+  return len <= 4 ? 0 : len <= 7 ? 1 : len <= 12 ? 2 : 3;
+}
+
+/** Расстояние Дамерау — Левенштейна: замена, пропуск, лишняя буква, перестановка соседних. */
+export function editDistance(a: readonly number[], b: readonly number[]): number {
+  const n = a.length;
+  const m = b.length;
+  const d: number[][] = Array.from({ length: n + 1 }, (_, i) => Array.from({ length: m + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= n; i += 1) {
+    for (let j = 1; j <= m; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[n][m];
 }
 
 function wrap(text: string, width: number): string[] {

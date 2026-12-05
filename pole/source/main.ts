@@ -290,9 +290,25 @@ function focusEntry(): void {
   entryBar.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
-restartBtn.addEventListener('click', () => {
+// «Новая игра» — только если нажатие началось на самой кнопке (или с клавиатуры).
+// Иначе на iPhone «хвост» тапа по ДАЛЕЕ мог попасть сюда после сдвига раскладки.
+let restartArmed = false;
+restartBtn.addEventListener('pointerdown', () => {
+  restartArmed = true;
+});
+restartBtn.addEventListener('click', (event) => {
+  const fromKeyboard = event.detail === 0;
+  if (!restartArmed && !fromKeyboard) return;
+  restartArmed = false;
   abortCurrentRun('manual-restart');
 });
+document.addEventListener(
+  'pointerdown',
+  (event) => {
+    if (event.target !== restartBtn) restartArmed = false;
+  },
+  { capture: true },
+);
 
 soundToggleBtn.addEventListener('click', () => {
   setSoundEnabled(!soundEnabled);
